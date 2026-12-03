@@ -56,6 +56,7 @@
   const history = [];
   let stream = null;
   let nativeStop = null;
+  let fpsTimer = null;
 
   function broadcast(msg) {
     for (const v of viewers.values()) if (v.conn.open) v.conn.send(msg);
@@ -98,7 +99,8 @@
       const p = sender.getParameters();
       if (!p.encodings || !p.encodings.length) p.encodings = [{}];
       p.encodings[0].maxBitrate = C.MAX_BITRATE_KBPS * 1000;
-      p.degradationPreference = "maintain-resolution";
+      p.encodings[0].maxFramerate = 30;
+      p.degradationPreference = "balanced";
       sender.setParameters(p).catch(() => {});
     }
   }
@@ -218,14 +220,22 @@
       };
     }
 
+    // Počítadlo skutečných snímků za sekundu (zobrazuje se pod tlačítky).
+    let frames = 0;
+    clearInterval(fpsTimer);
+    fpsTimer = setInterval(() => {
+      if (!stream) return;
+      status("Vysíláš obrazovku mobilu – " + frames + " snímků/s.");
+      frames = 0;
+    }, 1000);
+
     window.onNativeFrame = async (b64) => {
       try {
-        const bin = atob(b64);
-        const bytes = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        const bmp = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }));
+        const blob = await (await fetch("data:image/jpeg;base64," + b64)).blob();
+        const bmp = await createImageBitmap(blob);
         write(bmp);
         bmp.close();
+        frames++;
       } catch (e) {
         console.warn("frame", e);
       } finally {
@@ -279,6 +289,7 @@
     } catch (e) {
       console.warn(e);
       stream = null;
+      clearInterval(fpsTimer);
       status(e && e.message === "denied" ? "Snímání obrazovky bylo zamítnuto." : "Zdroj se nepodařilo spustit: " + (e.message || e));
     } finally {
       goLive.disabled = false;
@@ -289,6 +300,7 @@
     if (stream) stream.getTracks().forEach((t) => t.stop());
     stream = null;
     if (nativeStop) { nativeStop(); nativeStop = null; }
+    clearInterval(fpsTimer);
     for (const v of viewers.values()) if (v.call) { v.call.close(); v.call = null; }
     preview.srcObject = null;
     setLiveUI(false);

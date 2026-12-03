@@ -148,7 +148,7 @@ class MainActivity : ComponentActivity(), FrameBus.Listener {
     override fun onFrame(base64Jpeg: String) {
         val now = SystemClock.uptimeMillis()
         // Pokud WebView ještě zpracovává předchozí snímek, tenhle zahodíme.
-        if (framePending.get() && now - framePendingSince < 1500) return
+        if (framePending.get() && now - framePendingSince < 500) return
         framePending.set(true)
         framePendingSince = now
         js("window.onNativeFrame && window.onNativeFrame('$base64Jpeg')")
@@ -183,7 +183,7 @@ class MainActivity : ComponentActivity(), FrameBus.Listener {
     inner class Bridge {
         @JavascriptInterface
         fun start(fps: Int) {
-            FrameBus.fps = fps.coerceIn(5, 30)
+            FrameBus.fps = fps.coerceIn(5, 60)
             runOnUiThread {
                 if (FrameBus.capturing) {
                     onCaptureStarted()

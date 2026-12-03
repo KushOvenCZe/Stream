@@ -46,7 +46,7 @@ class CaptureService : Service() {
         const val CHANNEL_CHAT = "chat"
         private const val NOTIF_ID = 1
         private const val MAX_LONG_SIDE = 1280
-        private const val JPEG_QUALITY = 60
+        private const val JPEG_QUALITY = 55
         private const val TAG = "CaptureService"
 
         fun createChannels(ctx: Context) {
@@ -81,12 +81,17 @@ class CaptureService : Service() {
         }
     }
 
-    // Pravidelně si vezme nejnovější snímek obrazovky.
+    // Pravidelně (v pevném rytmu) si vezme nejnovější snímek obrazovky.
+    private var nextTick = 0L
     private val ticker = object : Runnable {
         override fun run() {
             if (!running) return
+            val interval = 1000L / FrameBus.fps.coerceIn(5, 60)
+            val now = SystemClock.uptimeMillis()
+            if (nextTick == 0L || now - nextTick > interval * 3) nextTick = now
             grabFrame()
-            handler.postDelayed(this, (1000L / FrameBus.fps.coerceIn(5, 30)))
+            nextTick += interval
+            handler.postAtTime(this, nextTick)
         }
     }
 
@@ -260,6 +265,7 @@ class CaptureService : Service() {
     private fun stopCapture() {
         if (!running && projection == null) return
         running = false
+        nextTick = 0L
         handler.removeCallbacks(ticker)
         try { display?.release() } catch (_: Exception) {}
         display = null

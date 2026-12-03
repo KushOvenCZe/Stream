@@ -13,11 +13,11 @@ window.STREAM_CONFIG = {
   VIEWER_URL: "https://kushovencze.github.io/Stream/",
 
   // Maximální datový tok videa na jednoho diváka (kb/s).
-  // Na mobilních datech: 1200 = dobrá kvalita, 700 = šetří data.
-  MAX_BITRATE_KBPS: 1200,
+  // 3000 = ostrý obraz při 30 snímcích. Míň (např. 1200) šetří data.
+  MAX_BITRATE_KBPS: 3000,
 
   // Kolik snímků za sekundu posílá aplikace z obrazovky mobilu.
-  APP_FPS: 15,
+  APP_FPS: 30,
 
   // STUN servery (zdarma, pomáhají najít cestu přes router).
   ICE_SERVERS: [
