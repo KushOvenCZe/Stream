@@ -1,0 +1,312 @@
+// Stránka streamera (vysílač). Funguje v PC prohlížeči i v aplikaci pro Android.
+(async function () {
+  const C = window.STREAM_CONFIG;
+  const S = window.StreamCommon;
+  const $ = (id) => document.getElementById(id);
+  const native = window.AndroidCapture || null; // most do aplikace v mobilu
+
+  const preview = $("preview");
+  const messages = $("messages");
+  const goLive = $("goLive");
+  const status = (t) => ($("status").textContent = t);
+
+  $("streamerName").textContent = C.STREAMER_NAME;
+
+  // ---------- kód místnosti a odkaz ----------
+  let room = localStorage.getItem("hostRoom");
+  if (!room) {
+    room = S.randomRoom();
+    localStorage.setItem("hostRoom", room);
+  }
+  const base = native || location.protocol === "file:" || location.hostname === "appassets.androidplatform.net"
+    ? C.VIEWER_URL
+    : new URL("./", location.href).href;
+  const viewerLink = base + "?r=" + room;
+  $("shareLink").value = viewerLink;
+
+  $("copyLink").addEventListener("click", async () => {
+    if (native && native.share) { native.share(viewerLink); return; }
+    if (navigator.share) { navigator.share({ title: C.STREAMER_NAME, url: viewerLink }).catch(() => {}); return; }
+    try {
+      await navigator.clipboard.writeText(viewerLink);
+      $("copyLink").textContent = "Zkopírováno";
+      setTimeout(() => ($("copyLink").textContent = "Poslat odkaz"), 1800);
+    } catch (_) {
+      $("shareLink").select();
+    }
+  });
+
+  // ---------- zdroje obrazu ----------
+  const sources = [];
+  if (native) sources.push(["app", "Obrazovka mobilu"]);
+  const isAndroid = /Android/i.test(navigator.userAgent);
+  if (navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia && !isAndroid) sources.push(["screen", "Obrazovka"]);
+  sources.push(["camera-back", "Zadní kamera"], ["camera-front", "Přední kamera"]);
+  for (const [value, label] of sources) {
+    const o = document.createElement("option");
+    o.value = value; o.textContent = label;
+    $("source").appendChild(o);
+  }
+  if (isAndroid && !native) {
+    $("emptyText").textContent = "Prohlížeč v mobilu neumí snímat obrazovku. Pro obrazovku mobilu použij aplikaci Štístkař Stream.";
+  }
+
+  // ---------- stav ----------
+  const viewers = new Map(); // peerId -> { conn, call, name }
+  const history = [];
+  let stream = null;
+  let nativeStop = null;
+
+  function broadcast(msg) {
+    for (const v of viewers.values()) if (v.conn.open) v.conn.send(msg);
+  }
+
+  function updateSeats() {
+    const names = [...viewers.values()].map((v) => v.name);
+    S.renderSeats($("seats"), names);
+    broadcast({ t: "viewers", names });
+  }
+
+  function addMessage(msg, notify) {
+    history.push(msg);
+    if (history.length > 40) history.shift();
+    S.renderMessage(messages, msg);
+    broadcast(msg);
+    if (notify && native && native.notifyChat && !msg.host) native.notifyChat(msg.name || "", msg.text);
+  }
+
+  function system(text) {
+    addMessage({ t: "chat", system: true, text, ts: Date.now() });
+  }
+
+  function setLiveUI(live) {
+    $("livePill").textContent = live ? "Živě" : "Offline";
+    $("livePill").classList.toggle("is-live", live);
+    goLive.textContent = live ? "Ukončit stream" : "Spustit stream";
+    goLive.classList.toggle("btn-live", !live);
+    $("source").disabled = live;
+    $("mic").disabled = live;
+    $("empty").hidden = live;
+  }
+
+  // ---------- volání diváků ----------
+  function limitBitrate(call) {
+    const pc = call.peerConnection;
+    if (!pc) return;
+    for (const sender of pc.getSenders()) {
+      if (!sender.track || sender.track.kind !== "video") continue;
+      const p = sender.getParameters();
+      if (!p.encodings || !p.encodings.length) p.encodings = [{}];
+      p.encodings[0].maxBitrate = C.MAX_BITRATE_KBPS * 1000;
+      p.degradationPreference = "maintain-resolution";
+      sender.setParameters(p).catch(() => {});
+    }
+  }
+
+  function callViewer(id) {
+    const v = viewers.get(id);
+    if (!v || !stream) return;
+    if (v.call) v.call.close();
+    const call = peer.call(id, stream);
+    v.call = call;
+    setTimeout(() => limitBitrate(call), 800);
+    call.on("close", () => { if (v.call === call) v.call = null; });
+    call.on("error", (e) => console.warn("call error", e));
+  }
+
+  // ---------- PeerJS ----------
+  status("Připojuji se k serveru…");
+  const iceServers = await S.loadIceServers();
+  let peer;
+
+  function startPeer() {
+    peer = new Peer(S.hostPeerId(room), S.peerOptions(iceServers));
+
+    peer.on("open", () => {
+      status("Připraveno. Pošli divákům odkaz a spusť stream.");
+      goLive.disabled = false;
+    });
+
+    peer.on("disconnected", () => {
+      status("Spojení se serverem spadlo, připojuji znovu…");
+      setTimeout(() => !peer.destroyed && peer.reconnect(), 2000);
+    });
+
+    peer.on("error", (err) => {
+      if (err.type === "unavailable-id") {
+        status("Tenhle stream už je otevřený jinde (jiné okno nebo zařízení). Zavři ho a za chvíli to zkus znovu.");
+        setTimeout(() => { peer.destroy(); startPeer(); }, 8000);
+      } else if (err.type === "peer-unavailable") {
+        // divák zmizel – nevadí
+      } else if (["network", "server-error", "socket-error", "socket-closed"].includes(err.type)) {
+        status("Nejde se spojit se serverem. Zkontroluj internet, zkouším znovu…");
+        setTimeout(() => { if (peer.disconnected && !peer.destroyed) peer.reconnect(); }, 4000);
+      } else {
+        console.warn(err);
+      }
+    });
+
+    peer.on("connection", (conn) => {
+      conn.on("open", () => {
+        if (viewers.size >= C.MAX_VIEWERS) {
+          conn.send({ t: "full" });
+          setTimeout(() => conn.close(), 800);
+          return;
+        }
+        const name = S.clean(conn.metadata && conn.metadata.name, 24) || "Divák";
+        viewers.set(conn.peer, { conn, call: null, name });
+        conn.send({ t: "hello", live: !!stream, history });
+        updateSeats();
+        system(name + " se připojil(a)");
+        if (stream) callViewer(conn.peer);
+      });
+
+      conn.on("data", (msg) => {
+        const v = viewers.get(conn.peer);
+        if (!v || !msg || msg.t !== "chat") return;
+        const text = S.clean(msg.text, 300);
+        if (text) addMessage({ t: "chat", name: v.name, text, ts: Date.now() }, true);
+      });
+
+      conn.on("close", () => {
+        const v = viewers.get(conn.peer);
+        if (!v) return;
+        if (v.call) v.call.close();
+        viewers.delete(conn.peer);
+        updateSeats();
+        system(v.name + " odešel/odešla");
+      });
+    });
+  }
+  startPeer();
+  S.renderSeats($("seats"), []);
+
+  // ---------- získání obrazu ----------
+  async function getMic() {
+    if (!$("mic").checked) return [];
+    try {
+      const m = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      return m.getAudioTracks();
+    } catch (e) {
+      system("Mikrofon se nepodařilo zapnout – streamuju bez zvuku.");
+      return [];
+    }
+  }
+
+  async function getNativeTrack() {
+    // Obraz z aplikace přichází jako JPEG snímky, které tady skládáme do video stopy.
+    const useGenerator = typeof MediaStreamTrackGenerator === "function" && typeof VideoFrame === "function";
+    let track, write, canvas, ctx;
+    if (useGenerator) {
+      const gen = new MediaStreamTrackGenerator({ kind: "video" });
+      const writer = gen.writable.getWriter();
+      track = gen;
+      write = (bmp) => {
+        const frame = new VideoFrame(bmp, { timestamp: Math.round(performance.now() * 1000) });
+        writer.write(frame).catch(() => {}).finally(() => { try { frame.close(); } catch (_) {} });
+      };
+    } else {
+      canvas = document.createElement("canvas");
+      canvas.width = 1280; canvas.height = 720;
+      ctx = canvas.getContext("2d");
+      track = canvas.captureStream(C.APP_FPS).getVideoTracks()[0];
+      write = (bmp) => {
+        if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+          canvas.width = bmp.width; canvas.height = bmp.height;
+        }
+        ctx.drawImage(bmp, 0, 0);
+      };
+    }
+
+    window.onNativeFrame = async (b64) => {
+      try {
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const bmp = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }));
+        write(bmp);
+        bmp.close();
+      } catch (e) {
+        console.warn("frame", e);
+      } finally {
+        native.frameDone();
+      }
+    };
+
+    const started = new Promise((resolve, reject) => {
+      window.onNativeCaptureStarted = () => resolve();
+      window.onNativeCaptureDenied = () => reject(new Error("denied"));
+    });
+    window.onNativeCaptureStopped = () => { if (stream) stopLive(); };
+    native.start(C.APP_FPS);
+    await started;
+    nativeStop = () => native.stop();
+    return track;
+  }
+
+  async function getVideoTrack(source) {
+    if (source === "app") return getNativeTrack();
+    if (source === "screen") {
+      const s = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30, height: { max: 1080 } }, audio: true });
+      return s.getTracks();
+    }
+    const s = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: source === "camera-front" ? "user" : "environment", width: { ideal: 1280 }, height: { ideal: 720 } }
+    });
+    return s.getVideoTracks()[0];
+  }
+
+  // ---------- start / stop ----------
+  async function startLive() {
+    goLive.disabled = true;
+    status("Spouštím…");
+    try {
+      const source = $("source").value;
+      let tracks = await getVideoTrack(source);
+      if (!Array.isArray(tracks)) tracks = [tracks];
+      const video = tracks.find((t) => t.kind === "video");
+      if (video && "contentHint" in video) video.contentHint = source === "app" || source === "screen" ? "detail" : "motion";
+      if (video) video.addEventListener("ended", () => stream && stopLive());
+      const audio = tracks.filter((t) => t.kind === "audio");
+      const mic = await getMic();
+      stream = new MediaStream([...(video ? [video] : []), ...audio, ...mic]);
+      preview.srcObject = stream;
+      preview.play().catch(() => {});
+      setLiveUI(true);
+      broadcast({ t: "live", live: true });
+      for (const id of viewers.keys()) callViewer(id);
+      status(viewers.size ? "Vysíláš." : "Vysíláš. Zatím se nikdo nedívá – pošli odkaz.");
+    } catch (e) {
+      console.warn(e);
+      stream = null;
+      status(e && e.message === "denied" ? "Snímání obrazovky bylo zamítnuto." : "Zdroj se nepodařilo spustit: " + (e.message || e));
+    } finally {
+      goLive.disabled = false;
+    }
+  }
+
+  function stopLive() {
+    if (stream) stream.getTracks().forEach((t) => t.stop());
+    stream = null;
+    if (nativeStop) { nativeStop(); nativeStop = null; }
+    for (const v of viewers.values()) if (v.call) { v.call.close(); v.call = null; }
+    preview.srcObject = null;
+    setLiveUI(false);
+    broadcast({ t: "live", live: false });
+    status("Stream ukončen.");
+  }
+
+  goLive.addEventListener("click", () => (stream ? stopLive() : startLive()));
+
+  // ---------- chat ----------
+  $("composer").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const text = S.clean($("chatInput").value, 300);
+    if (!text) return;
+    addMessage({ t: "chat", host: true, name: C.STREAMER_NAME, text, ts: Date.now() });
+    $("chatInput").value = "";
+  });
+
+  // Testovací háček
+  window.__host = { viewers, get stream() { return stream; }, room };
+})();

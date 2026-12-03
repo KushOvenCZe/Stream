@@ -1,0 +1,90 @@
+// Společné funkce pro vysílač i diváka.
+(function () {
+  const C = window.STREAM_CONFIG;
+
+  // Pro testování lze přepsat PeerJS server: localStorage.peerServer = '{"host":"localhost","port":9000,"path":"/","secure":false}'
+  function peerOptions(iceServers) {
+    const opts = { debug: 1, config: { iceServers } };
+    try {
+      const override = localStorage.getItem("peerServer");
+      if (override) Object.assign(opts, JSON.parse(override));
+    } catch (_) {}
+    return opts;
+  }
+
+  async function loadIceServers() {
+    let servers = [...C.ICE_SERVERS, ...(C.EXTRA_ICE_SERVERS || [])];
+    if (C.TURN_CREDENTIALS_URL) {
+      try {
+        const res = await fetch(C.TURN_CREDENTIALS_URL);
+        const turn = await res.json();
+        if (Array.isArray(turn)) servers = servers.concat(turn);
+      } catch (e) {
+        console.warn("TURN se nepodařilo načíst", e);
+      }
+    }
+    return servers;
+  }
+
+  function hostPeerId(room) {
+    return "stistkar-stream-" + room;
+  }
+
+  function randomRoom() {
+    const a = "abcdefghjkmnpqrstuvwxyz23456789";
+    let s = "";
+    const r = crypto.getRandomValues(new Uint8Array(8));
+    for (const n of r) s += a[n % a.length];
+    return s;
+  }
+
+  function clean(text, max) {
+    return String(text || "").replace(/\s+/g, " ").trim().slice(0, max);
+  }
+
+  function timeLabel(ts) {
+    const d = new Date(ts);
+    return d.getHours().toString().padStart(2, "0") + ":" + d.getMinutes().toString().padStart(2, "0");
+  }
+
+  // Vykreslí zprávu do seznamu chatu.
+  function renderMessage(list, msg, mineName) {
+    const li = document.createElement("li");
+    li.className = "msg" + (msg.host ? " msg-host" : "") + (msg.system ? " msg-system" : "");
+    if (msg.system) {
+      li.textContent = msg.text;
+    } else {
+      const head = document.createElement("div");
+      head.className = "msg-head";
+      const name = document.createElement("span");
+      name.className = "msg-name";
+      name.textContent = msg.name + (mineName && msg.name === mineName && !msg.host ? " (ty)" : "");
+      const time = document.createElement("time");
+      time.textContent = timeLabel(msg.ts);
+      head.append(name, time);
+      const body = document.createElement("p");
+      body.textContent = msg.text;
+      li.append(head, body);
+    }
+    const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+    list.appendChild(li);
+    while (list.children.length > 200) list.firstChild.remove();
+    if (nearBottom) list.scrollTop = list.scrollHeight;
+  }
+
+  // Dvě "sedadla" pro diváky v horní liště.
+  function renderSeats(el, names) {
+    el.innerHTML = "";
+    for (let i = 0; i < C.MAX_VIEWERS; i++) {
+      const seat = document.createElement("span");
+      const name = names[i];
+      seat.className = "seat" + (name ? " seat-taken" : "");
+      seat.title = name ? name + " se dívá" : "volné místo";
+      seat.textContent = name ? name.charAt(0).toUpperCase() : "";
+      el.appendChild(seat);
+    }
+    el.setAttribute("aria-label", names.length + " z " + C.MAX_VIEWERS + " diváků");
+  }
+
+  window.StreamCommon = { peerOptions, loadIceServers, hostPeerId, randomRoom, clean, renderMessage, renderSeats };
+})();

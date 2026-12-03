@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#15132a">
+  <meta name="robots" content="noindex">
+  <title>Štístkař – vysílání</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="bar">
+    <h1 class="brand">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><g fill="#f5c443"><circle cx="11" cy="11" r="6"/><circle cx="21" cy="11" r="6"/><circle cx="11" cy="21" r="6"/><circle cx="21" cy="21" r="6"/></g><path d="M16 16 Q20 26 27 29" stroke="#f5c443" stroke-width="2.5" fill="none" stroke-linecap="round"/></svg>
+      <span id="streamerName">Štístkař</span>
+    </h1>
+    <span class="live-pill" id="livePill">Offline</span>
+    <div class="seats" id="seats"></div>
+  </header>
+
+  <div class="controls">
+    <label>Zdroj
+      <select id="source"></select>
+    </label>
+    <label><input type="checkbox" id="mic" checked> Mikrofon</label>
+    <button class="btn btn-live" id="goLive" disabled>Spustit stream</button>
+    <div class="share">
+      <input id="shareLink" readonly aria-label="Odkaz pro diváky">
+      <button class="btn" id="copyLink">Poslat odkaz</button>
+    </div>
+  </div>
+  <p class="note" id="status">Připojuji se k serveru…</p>
+
+  <main class="stage">
+    <section class="screen" id="screen" aria-label="Náhled streamu">
+      <video id="preview" playsinline autoplay muted></video>
+      <div class="screen-empty" id="empty">
+        <strong>Náhled</strong>
+        <span id="emptyText">Vyber zdroj a spusť stream. Diváci tě uvidí do pár sekund.</span>
+      </div>
+    </section>
+
+    <aside class="chat" aria-label="Chat">
+      <h2>Chat</h2>
+      <ul class="messages" id="messages" aria-live="polite"></ul>
+      <form class="composer" id="composer">
+        <input id="chatInput" maxlength="300" placeholder="Napiš divákům" autocomplete="off">
+        <button class="btn btn-gold">Poslat</button>
+      </form>
+    </aside>
+  </main>
+
+  <script src="config.js"></script>
+  <script src="vendor/peerjs.min.js"></script>
+  <script src="common.js"></script>
+  <script src="host.js"></script>
+</body>
+</html>

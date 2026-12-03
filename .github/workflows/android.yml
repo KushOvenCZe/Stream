@@ -1,0 +1,45 @@
+name: Android aplikace
+
+on:
+  push:
+    branches: [main]
+    paths: ["android/**", "web/**", ".github/workflows/android.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Sestavit APK
+        run: gradle -p android assembleDebug --no-daemon
+
+      - name: Přejmenovat
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk StistkarStream.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StistkarStream-apk
+          path: StistkarStream.apk
+
+      - name: Zveřejnit jako vydání „apk“
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk
+          name: Aplikace Štístkař Stream (nejnovější)
+          body: "Stáhni StistkarStream.apk do mobilu a nainstaluj. Sestaveno z commitu ${{ github.sha }}."
+          files: StistkarStream.apk
+          make_latest: true

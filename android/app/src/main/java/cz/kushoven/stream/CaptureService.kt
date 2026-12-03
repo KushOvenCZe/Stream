@@ -1,0 +1,285 @@
+package cz.kushoven.stream
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.SystemClock
+import android.util.Base64
+import android.util.DisplayMetrics
+import android.util.Log
+import android.view.Display
+import androidx.core.content.ContextCompat
+import java.io.ByteArrayOutputStream
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Služba na popředí, která snímá obrazovku (MediaProjection) a posílá
+ * JPEG snímky do vysílače ve WebView.
+ */
+class CaptureService : Service() {
+
+    companion object {
+        const val EXTRA_CODE = "code"
+        const val EXTRA_DATA = "data"
+        const val ACTION_STOP = "cz.kushoven.stream.STOP"
+        const val CHANNEL_STREAM = "stream"
+        const val CHANNEL_CHAT = "chat"
+        private const val NOTIF_ID = 1
+        private const val MAX_LONG_SIDE = 1280
+        private const val JPEG_QUALITY = 60
+        private const val TAG = "CaptureService"
+
+        fun createChannels(ctx: Context) {
+            val nm = ctx.getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_STREAM, "Vysílání", NotificationManager.IMPORTANCE_LOW)
+            )
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_CHAT, "Zprávy z chatu", NotificationManager.IMPORTANCE_HIGH)
+            )
+        }
+    }
+
+    private lateinit var thread: HandlerThread
+    private lateinit var handler: Handler
+
+    private var projection: MediaProjection? = null
+    private var display: VirtualDisplay? = null
+    private var reader: ImageReader? = null
+    private var width = 0
+    private var height = 0
+
+    private var bitmap: Bitmap? = null
+    private val jpeg = ByteArrayOutputStream(256 * 1024)
+    private var lastB64: String? = null
+    private var lastSentAt = 0L
+    private var running = false
+
+    private val projectionCallback = object : MediaProjection.Callback() {
+        override fun onStop() {
+            handler.post { stopCapture() ; stopSelf() }
+        }
+    }
+
+    // Pravidelně si vezme nejnovější snímek obrazovky.
+    private val ticker = object : Runnable {
+        override fun run() {
+            if (!running) return
+            grabFrame()
+            handler.postDelayed(this, (1000L / FrameBus.fps.coerceIn(5, 30)))
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        thread = HandlerThread("capture").also { it.start() }
+        handler = Handler(thread.looper)
+        createChannels(this)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            handler.post { stopCapture() }
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        startAsForeground()
+
+        val code = intent?.getIntExtra(EXTRA_CODE, 0) ?: 0
+        val data: Intent? = if (Build.VERSION.SDK_INT >= 33) {
+            intent?.getParcelableExtra(EXTRA_DATA, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION") intent?.getParcelableExtra(EXTRA_DATA)
+        }
+        if (data == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        handler.post {
+            try {
+                val mpm = getSystemService(MediaProjectionManager::class.java)
+                val p = mpm.getMediaProjection(code, data)
+                if (p == null) {
+                    stopSelf(); return@post
+                }
+                projection = p
+                p.registerCallback(projectionCallback, handler)
+                setupDisplay()
+                running = true
+                FrameBus.capturing = true
+                FrameBus.listener?.onCaptureStarted()
+                handler.post(ticker)
+            } catch (e: Exception) {
+                Log.e(TAG, "start failed", e)
+                stopCapture()
+                stopSelf()
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun startAsForeground() {
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val stop = PendingIntent.getService(
+            this, 1, Intent(this, CaptureService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notif: Notification = Notification.Builder(this, CHANNEL_STREAM)
+            .setSmallIcon(R.drawable.ic_notif)
+            .setContentTitle("Vysíláš obrazovku")
+            .setContentText("Diváci vidí, co je na displeji.")
+            .setContentIntent(open)
+            .setOngoing(true)
+            .addAction(Notification.Action.Builder(null, "Ukončit", stop).build())
+            .build()
+
+        if (Build.VERSION.SDK_INT >= 29) {
+            var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            if (Build.VERSION.SDK_INT >= 30 &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            ) {
+                // Aby mikrofon ve WebView fungoval i když je aplikace na pozadí.
+                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+            startForeground(NOTIF_ID, notif, type)
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
+    }
+
+    private fun screenSize(): Pair<Int, Int> {
+        val dm = getSystemService(DisplayManager::class.java)
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        dm.getDisplay(Display.DEFAULT_DISPLAY).getRealMetrics(metrics)
+        val w = metrics.widthPixels
+        val h = metrics.heightPixels
+        val scale = min(1f, MAX_LONG_SIDE.toFloat() / max(w, h))
+        val tw = ((w * scale).toInt() / 2) * 2
+        val th = ((h * scale).toInt() / 2) * 2
+        return tw to th
+    }
+
+    private fun setupDisplay() {
+        val (w, h) = screenSize()
+        width = w; height = h
+        val r = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3)
+        reader = r
+        display = projection!!.createVirtualDisplay(
+            "stistkar-stream", w, h, resources.displayMetrics.densityDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, handler
+        )
+    }
+
+    // Při otočení telefonu přepočítá rozměry.
+    private fun resizeIfNeeded() {
+        val d = display ?: return
+        val (w, h) = screenSize()
+        if (w == width && h == height) return
+        val old = reader
+        val r = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3)
+        d.resize(w, h, resources.displayMetrics.densityDpi)
+        d.surface = r.surface
+        reader = r
+        width = w; height = h
+        old?.close()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        handler.postDelayed({ if (running) resizeIfNeeded() }, 300)
+    }
+
+    private fun grabFrame() {
+        val r = reader ?: return
+        val image = try { r.acquireLatestImage() } catch (e: Exception) { null }
+        val now = SystemClock.uptimeMillis()
+        if (image == null) {
+            // Obraz se nemění – jednou za sekundu pošli poslední snímek (kvůli novým divákům).
+            val last = lastB64
+            if (last != null && now - lastSentAt > 1000) send(last, now)
+            return
+        }
+        try {
+            val plane = image.planes[0]
+            val rowPixels = plane.rowStride / plane.pixelStride
+            var bmp = bitmap
+            if (bmp == null || bmp.width != rowPixels || bmp.height != image.height) {
+                bmp?.recycle()
+                bmp = Bitmap.createBitmap(rowPixels, image.height, Bitmap.Config.ARGB_8888)
+                bitmap = bmp
+            }
+            plane.buffer.rewind()
+            bmp!!.copyPixelsFromBuffer(plane.buffer)
+            val out = if (rowPixels != image.width) Bitmap.createBitmap(bmp, 0, 0, image.width, image.height) else bmp
+            jpeg.reset()
+            out.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, jpeg)
+            if (out !== bmp) out.recycle()
+            val b64 = Base64.encodeToString(jpeg.toByteArray(), Base64.NO_WRAP)
+            lastB64 = b64
+            send(b64, now)
+        } catch (e: Exception) {
+            Log.w(TAG, "frame failed", e)
+        } finally {
+            image.close()
+        }
+    }
+
+    private fun send(b64: String, now: Long) {
+        lastSentAt = now
+        FrameBus.listener?.onFrame(b64)
+    }
+
+    private fun stopCapture() {
+        if (!running && projection == null) return
+        running = false
+        handler.removeCallbacks(ticker)
+        try { display?.release() } catch (_: Exception) {}
+        display = null
+        try { reader?.close() } catch (_: Exception) {}
+        reader = null
+        projection?.let {
+            try { it.unregisterCallback(projectionCallback) } catch (_: Exception) {}
+            try { it.stop() } catch (_: Exception) {}
+        }
+        projection = null
+        lastB64 = null
+        bitmap?.recycle(); bitmap = null
+        FrameBus.capturing = false
+        FrameBus.listener?.onCaptureStopped()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+    }
+
+    override fun onDestroy() {
+        handler.post { stopCapture() }
+        thread.quitSafely()
+        super.onDestroy()
+    }
+}
