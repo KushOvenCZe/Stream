@@ -9,6 +9,11 @@ on:
 permissions:
   contents: write
 
+# Při rychlých změnách za sebou dostaví jen nejnovější verzi.
+concurrency:
+  group: android-apk
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
