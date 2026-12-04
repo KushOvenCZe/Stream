@@ -398,6 +398,11 @@ button.seat { cursor: pointer; padding: 0; font: inherit; font-weight: 800; }
     border-radius: 0;
   }
   body.viewer .screen.is-portrait { aspect-ratio: auto; height: 60%; }
+  /* Tlačítka videa pod obrazem (zasahují do chatu, ne do videa). */
+  body.viewer .screen { overflow: visible; z-index: 3; }
+  body.viewer .screen-tools { top: calc(100% + 8px); bottom: auto; right: 10px; z-index: 4; }
+  body.viewer .screen-tools .btn { padding: 5px 10px; font-size: 0.8rem; background: var(--surface); border: 1px solid var(--line); backdrop-filter: none; }
+  body.viewer .messages { padding-top: 44px; }
   body.viewer .chat {
     flex: 1; min-height: 0;
     border-radius: 0;
@@ -423,7 +428,11 @@ button.seat { cursor: pointer; padding: 0; font: inherit; font-weight: 800; }
   body.viewer.overlay-chat .composer input { background: rgba(7, 6, 11, 0.7); }
   body.viewer.overlay-chat.fill-video .screen video { object-fit: cover; }
   /* Tlačítka videa nahoru, ať je chat nepřekrývá. */
-  body.viewer.overlay-chat .screen-tools { top: 10px; bottom: auto; }
+  /* Chat přes video: tlačítka na horním okraji chatu, ne přes obraz uprostřed. */
+  body.viewer.overlay-chat .screen-tools { top: auto; bottom: calc(38% - 18px); z-index: 5; }
+  /* Pořadí vrstev: video dole, chat nad ním, tlačítka navrch. */
+  body.viewer.overlay-chat .screen { z-index: auto; }
+  body.viewer.overlay-chat .chat { z-index: 2; }
 }
 
 /* ---------- panel správce (vysouvá se přes chat) ---------- */

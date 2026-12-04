@@ -125,13 +125,15 @@
     if (announce) {
       // Ohlas odchod až za chvíli – když se divák hned vrátí (obnovil stránku), nic se nepíše.
       clearTimeout(pendingLeave.get(vid));
+      // Krátké výpadky (obnovení stránky, telefon na pozadí) se do chatu nepíšou.
       pendingLeave.set(vid, setTimeout(() => {
         pendingLeave.delete(vid);
-        if (!viewers.has(vid)) system(v.name + " odešel/odešla");
-      }, 12000));
+        if (!viewers.has(vid)) { system(v.name + " odešel/odešla"); joinedOnce.delete(vid); }
+      }, 90000));
     }
   }
   const pendingLeave = new Map(); // vid -> časovač ohlášení odchodu
+  const joinedOnce = new Set();   // komu už se příchod ohlásil
 
   // Kontrola, že diváci pořád žijí (zavřená stránka se nemusí vždycky ohlásit).
   let statTick = 0;
@@ -435,14 +437,17 @@
         safeSend(conn, { t: "hello", live: !!stream, history, overlay: layoutOverlay });
         updateSeats();
         if (adminVids.has(vid)) setAdmin(vid, true, false);
-        const returning = old || pendingLeave.has(vid);
+        const returning = old || pendingLeave.has(vid) || joinedOnce.has(vid);
         if (pendingLeave.has(vid)) { clearTimeout(pendingLeave.get(vid)); pendingLeave.delete(vid); }
         if (!returning) {
-          setTimeout(async () => {
-            const route = await S.routeOf(conn.peerConnection);
-            system(name + " se připojil(a)" + (route ? " – spojení " + route : ""));
-          }, 1500);
+          joinedOnce.add(vid);
+          system(name + " se připojil(a)");
         }
+        // Technické info o spojení jen pro streamera (diváci ho nevidí).
+        setTimeout(async () => {
+          const route = await S.routeOf(conn.peerConnection);
+          if (route) hostNote(name + (returning ? " – znovu připojeno, " : " – ") + "spojení " + route);
+        }, 1500);
         if (stream) callViewer(vid);
       });
 
