@@ -26,7 +26,6 @@
         <small class="diag" id="diag"></small>
         <button class="btn btn-gold" id="retryFull" hidden>Zkusit znovu</button>
       </div>
-      <span class="stats" id="stats" hidden></span>
       <div class="screen-tools">
         <button class="btn btn-ghost" id="unmute" hidden>Zapnout zvuk</button>
         <button class="btn btn-ghost" id="fullscreen">Celá obrazovka</button>
@@ -36,6 +35,11 @@
     <aside class="chat" aria-label="Chat">
       <details class="admin" id="adminPanel" hidden open>
         <summary>Správce streamu</summary>
+        <div class="switches">
+          <label class="switch"><input type="checkbox" id="adminMedia" checked> Zvuk videa</label>
+          <label class="switch"><input type="checkbox" id="adminMic"> Mikrofon telefonu</label>
+        </div>
+        <p class="note" id="adminMine"></p>
         <p class="note" id="adminStatus"></p>
         <p class="note" id="adminStats"></p>
         <ul class="admin-viewers" id="adminViewers"></ul>

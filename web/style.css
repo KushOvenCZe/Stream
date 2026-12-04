@@ -1,13 +1,14 @@
 @import url("https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&display=swap");
 
 :root {
-  --ink: #15132a;
-  --surface: #211e3b;
-  --line: #36315c;
-  --text: #f1ecff;
-  --muted: #a7a1cc;
-  --gold: #f5c443;
-  --live: #ff5d73;
+  /* Noční paleta: skoro černé pozadí, tlumené světlé barvy, ať v noci neoslňuje. */
+  --ink: #07060b;
+  --surface: #110f18;
+  --line: #221f2e;
+  --text: #dcd7e8;
+  --muted: #858099;
+  --gold: #d9ad45;
+  --live: #d9485c;
   --radius-lg: 18px;
   --radius-sm: 10px;
   font-family: "Bricolage Grotesque", system-ui, sans-serif;
@@ -104,6 +105,7 @@ button, input, select { font: inherit; color: inherit; }
   position: relative;
   min-height: 0;
   background: #000;
+  aspect-ratio: var(--ar, 16 / 9);
   border-radius: var(--radius-lg);
   overflow: hidden;
   display: grid;
@@ -221,13 +223,19 @@ button, input, select { font: inherit; color: inherit; }
 
 button.seat { cursor: pointer; padding: 0; font: inherit; font-weight: 800; }
 
+/* ---------- přepínače zvuku (správce) ---------- */
+.switches { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 10px; }
+.switch { display: flex; align-items: center; gap: 8px; color: var(--text); cursor: pointer; }
+.switch input { width: 20px; height: 20px; accent-color: var(--gold); }
+
 /* ---------- synchronizace ---------- */
-.sync { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); }
-.sync-label { width: 100%; }
-.sync output { min-width: 150px; text-align: center; color: var(--text); font-variant-numeric: tabular-nums; font-size: 0.9rem; }
-.btn-step { padding: 7px 10px; min-width: 44px; font-variant-numeric: tabular-nums; }
-.sync input[type="range"] { width: 100%; accent-color: var(--gold); margin-top: 4px; }
-.controls .sync { flex: 1 1 100%; }
+/* Popisek, hodnota na celý řádek, pod tím čtyři stejná tlačítka a posuvník. */
+.sync { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; color: var(--muted); align-items: center; }
+.sync-label { grid-column: 1 / -1; order: -2; }
+.sync output { grid-column: 1 / -1; order: -1; color: var(--text); font-variant-numeric: tabular-nums; font-size: 0.95rem; }
+.btn-step { padding: 8px 0; font-variant-numeric: tabular-nums; }
+.sync input[type="range"] { grid-column: 1 / -1; width: 100%; accent-color: var(--gold); margin-top: 4px; }
+.controls .sync { flex: 1 1 100%; max-width: 420px; }
 
 /* ---------- panel správce (u diváka) ---------- */
 .admin { margin: 10px 10px 0; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--ink); border: 1px solid var(--line); }
@@ -342,11 +350,23 @@ button.seat { cursor: pointer; padding: 0; font: inherit; font-weight: 800; }
 
 /* ---------- mobil ---------- */
 @media (max-width: 820px) {
-  .stage { grid-template-columns: 1fr; grid-template-rows: auto 1fr; padding: 8px; gap: 8px; }
-  /* Pevná výška okna s videem; video se do něj vejde celé (contain). */
-  .screen { width: 100%; height: 34vh; min-height: 200px; }
-  .screen.is-portrait { height: 58vh; }
+  /* Na mobilu se stránka normálně posouvá; video je přes celou šířku bez okrajů. */
+  html, body { height: auto; min-height: 100%; }
+  body { display: block; }
+  .stage { display: block; padding: 0; }
+  .screen {
+    width: 100%;
+    height: auto;
+    max-height: 78vh;
+    border-radius: 0;
+    margin: 0 auto;
+  }
+  .screen.is-portrait { width: 100%; height: 72vh; aspect-ratio: auto; }
   .bar { padding: 8px 12px; }
-  .chat { min-height: 220px; }
+  .chat { border-radius: 0; margin-top: 0; overflow: visible; }
+  .messages { max-height: 55vh; min-height: 160px; }
+  .composer { position: sticky; bottom: 0; background: var(--surface); z-index: 2; }
   .screen-tools .btn { padding: 6px 10px; font-size: 0.85rem; }
+  .controls { padding-top: 10px; }
 }
+

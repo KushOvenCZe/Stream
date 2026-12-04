@@ -47,8 +47,9 @@
     o.value = value; o.textContent = label;
     $("source").appendChild(o);
   }
-  $("phoneAudioLabel").hidden = !native;
-  $("source").addEventListener("change", () => { $("phoneAudioLabel").hidden = !native || $("source").value !== "app"; });
+  const audioLabelVisible = () => ($("source").value === "app" && !!native) || $("source").value === "screen";
+  $("phoneAudioLabel").hidden = !audioLabelVisible();
+  $("source").addEventListener("change", () => { $("phoneAudioLabel").hidden = !audioLabelVisible(); });
   if (isAndroid && !native) {
     $("emptyText").textContent = "Prohlížeč v mobilu neumí snímat obrazovku. Pro obrazovku mobilu použij aplikaci Štístkař Stream.";
   }
@@ -242,6 +243,7 @@
       status: $("status").textContent,
       stats: $("viewerStats").textContent,
       sync: syncMs(),
+      audio: { media: audioOn.media, mic: audioOn.mic },
       viewers: [...viewers.values()].map((x) => ({ vid: x.vid, name: x.name, me: x.vid === v.vid }))
     });
   }
@@ -256,8 +258,7 @@
     goLive.textContent = live ? "Ukončit stream" : "Spustit stream";
     goLive.classList.toggle("btn-live", !live);
     $("source").disabled = live;
-    $("mic").disabled = live;
-    $("phoneAudio").disabled = live;
+
     $("empty").hidden = live;
   }
 
@@ -403,6 +404,12 @@
           if (target && target !== vid && viewers.has(target)) kickViewer(target, v.name);
           return;
         }
+        if (msg.t === "audio" && adminVids.has(vid)) {
+          if (typeof msg.media === "boolean") setMediaAudio(msg.media);
+          if (typeof msg.mic === "boolean") setMic(msg.mic);
+          for (const x of viewers.values()) if (adminVids.has(x.vid)) sendAdminInfo(x);
+          return;
+        }
         if (msg.t === "sync" && adminVids.has(vid)) {
           setSync(Number(msg.ms));
           return;
@@ -431,17 +438,6 @@
   S.renderSeats($("seats"), []);
 
   // ---------- získání obrazu ----------
-  async function getMic() {
-    if (!$("mic").checked) return [];
-    try {
-      const m = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
-      return m.getAudioTracks();
-    } catch (e) {
-      system("Mikrofon se nepodařilo zapnout – streamuju bez zvuku.");
-      return [];
-    }
-  }
-
   async function getNativeTracks() {
     // Obraz (JPEG snímky) a zvuk (PCM) z aplikace chodí rychlým místním kanálem.
     const useGenerator = typeof MediaStreamTrackGenerator === "function" && typeof VideoFrame === "function";
@@ -474,7 +470,7 @@
     let videoMode = "jpeg", vp8Ok = false, vp8Software = false;
 
     // Zvuk z telefonu: 48 kHz, stereo, 16 bit.
-    const wantAudio = $("phoneAudio").checked && native.canCaptureAudio && native.canCaptureAudio();
+    const wantAudio = native.canCaptureAudio && native.canCaptureAudio(); // vypnutí řeší zesílení
     let audioTrack = null, writeAudio = null;
     if (wantAudio && typeof MediaStreamTrackGenerator === "function" && typeof AudioData === "function") {
       const agen = new MediaStreamTrackGenerator({ kind: "audio" });
@@ -674,20 +670,65 @@
 
   // Smíchá víc zvukových stop (zvuk z mobilu + mikrofon) do jedné.
   let mixCtx = null;
-  // Všechen zvuk jde přes zpožďovač, aby seděl s obrazem.
-  // Synchronizace: kladná = zdrží se zvuk, záporná = zdrží se obraz (jen obrazovka mobilu).
-  let delayNode = null;
-  function mixAudio(tracks) {
-    if (!tracks.length) return tracks;
+  // Zvuk: zdroj videa (zvuk z mobilu / obrazovky) a mikrofon mají vlastní zesílení,
+  // takže je jde zapínat a vypínat za běhu (i správcem). Všechno jde přes zpožďovač
+  // kvůli synchronizaci s obrazem. Výstupní stopa existuje vždy, i když je ticho.
+  let delayNode = null, gainMedia = null, gainMic = null, micTrack = null, micSource = null;
+  const audioOn = { media: true, mic: false };
+
+  function mixAudio(mediaTracks) {
     mixCtx = new AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
     const dest = mixCtx.createMediaStreamDestination();
     delayNode = mixCtx.createDelay(2);
     delayNode.delayTime.value = Math.max(0, syncMs()) / 1000;
     delayNode.connect(dest);
-    for (const t of tracks) mixCtx.createMediaStreamSource(new MediaStream([t])).connect(delayNode);
+    gainMedia = mixCtx.createGain();
+    gainMic = mixCtx.createGain();
+    gainMedia.gain.value = audioOn.media ? 1 : 0;
+    gainMic.gain.value = 0;
+    gainMedia.connect(delayNode);
+    gainMic.connect(delayNode);
+    for (const t of mediaTracks) mixCtx.createMediaStreamSource(new MediaStream([t])).connect(gainMedia);
     mixCtx.resume().catch(() => {});
     return dest.stream.getAudioTracks();
   }
+
+  function setMediaAudio(on) {
+    audioOn.media = !!on;
+    $("phoneAudio").checked = audioOn.media;
+    if (gainMedia) gainMedia.gain.setTargetAtTime(audioOn.media ? 1 : 0, mixCtx.currentTime, 0.03);
+  }
+
+  async function setMic(on) {
+    audioOn.mic = !!on;
+    $("mic").checked = audioOn.mic;
+    if (!mixCtx) return; // projeví se při spuštění streamu
+    if (audioOn.mic && !micTrack) {
+      try {
+        const m = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+        micTrack = m.getAudioTracks()[0];
+        micSource = mixCtx.createMediaStreamSource(new MediaStream([micTrack]));
+        micSource.connect(gainMic);
+      } catch (e) {
+        audioOn.mic = false;
+        $("mic").checked = false;
+        hostNote("Mikrofon se nepodařilo zapnout.");
+        return;
+      }
+    }
+    gainMic.gain.setTargetAtTime(audioOn.mic ? 1 : 0, mixCtx.currentTime, 0.03);
+    if (!audioOn.mic && micTrack) {
+      // Mikrofon úplně uvolni (zhasne i indikátor nahrávání v telefonu).
+      setTimeout(() => {
+        if (audioOn.mic || !micTrack) return;
+        try { micSource.disconnect(); } catch (_) {}
+        micTrack.stop(); micTrack = null; micSource = null;
+      }, 200);
+    }
+  }
+
+  $("phoneAudio").addEventListener("change", () => setMediaAudio($("phoneAudio").checked));
+  $("mic").addEventListener("change", () => setMic($("mic").checked));
 
   function syncMs() {
     const raw = localStorage.getItem("syncMs");
@@ -738,10 +779,9 @@
       if (video && "contentHint" in video) video.contentHint = source === "app" || source === "screen" ? "detail" : "motion";
       if (video) video.addEventListener("ended", () => stream && stopLive());
       const audio = tracks.filter((t) => t.kind === "audio");
-      const mic = await getMic();
-      const sourceAudio = [...audio, ...mic];
-      stream = new MediaStream([...(video ? [video] : []), ...mixAudio(sourceAudio)]);
-      stream.__sources = sourceAudio;
+      stream = new MediaStream([...(video ? [video] : []), ...mixAudio(audio)]);
+      stream.__sources = audio;
+      if (audioOn.mic) await setMic(true);
       preview.srcObject = stream;
       preview.play().catch(() => {});
       setLiveUI(true);
@@ -765,7 +805,8 @@
       (stream.__sources || []).forEach((t) => t.stop());
     }
     stream = null;
-    if (mixCtx) { mixCtx.close().catch(() => {}); mixCtx = null; delayNode = null; }
+    if (micTrack) { micTrack.stop(); micTrack = null; micSource = null; }
+    if (mixCtx) { mixCtx.close().catch(() => {}); mixCtx = null; delayNode = null; gainMedia = null; gainMic = null; }
     blocked.clear(); // po konci vysílání se vyhození můžou zase vrátit
     if (nativeStop) { nativeStop(); nativeStop = null; }
     stopTicker(fpsTimer);

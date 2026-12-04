@@ -305,14 +305,13 @@
 
     if (call && call.peerConnection && tick % 2 === 0) inbound = await meter(call.peerConnection);
     if (hasVideo()) {
-      $("stats").hidden = false;
       const i = inbound || {};
-      $("stats").textContent = fps + " fps · " + video.videoWidth + "×" + video.videoHeight + (i.codec ? " " + i.codec + (i.dec ? " " + i.dec : "") : "") +
+      $("adminMine").textContent = "U tebe: " + fps + " fps · " + video.videoWidth + "×" + video.videoHeight + (i.codec ? " " + i.codec + (i.dec ? " " + i.dec : "") : "") +
         (i.recvFps ? " · přichází " + i.recvFps + " fps" : "") +
         (i.loss ? " · ztráta " + i.loss + " %" : "") + (diag.route ? " · " + diag.route : "");
       if (tick % 2 === 0) safeSend({ t: "stats", fps, h: video.videoHeight, recvFps: i.recvFps || 0, loss: i.loss || 0, dropped: i.droppedPs || 0, rtt: i.rtt || 0, kbps: i.kbps || 0, dec: i.dec || "", freezes: i.newFreezes || 0 });
     } else {
-      $("stats").hidden = true;
+      $("adminMine").textContent = "";
     }
 
     $("diag").textContent =
@@ -335,7 +334,9 @@
 
   // ---------- video ovládání ----------
   video.addEventListener("resize", () => {
+    if (!video.videoWidth) return;
     $("screen").classList.toggle("is-portrait", video.videoHeight > video.videoWidth);
+    $("screen").style.setProperty("--ar", video.videoWidth + " / " + video.videoHeight);
   });
 
   $("unmute").addEventListener("click", () => {
@@ -359,7 +360,9 @@
   });
 
   // ---------- panel správce ----------
-  let kickVid = null, syncTouchedAt = 0;
+  let kickVid = null, syncTouchedAt = 0, audioTouchedAt = 0;
+  $("adminMedia").addEventListener("change", () => { audioTouchedAt = Date.now(); safeSend({ t: "audio", media: $("adminMedia").checked }); });
+  $("adminMic").addEventListener("change", () => { audioTouchedAt = Date.now(); safeSend({ t: "audio", mic: $("adminMic").checked }); });
   function syncLabel(v) {
     return v > 0 ? "+" + v + " ms (zvuk později)" : v < 0 ? v + " ms (obraz později)" : "0 ms";
   }
@@ -388,6 +391,10 @@
         li.append(b);
       }
       ul.append(li);
+    }
+    if (info.audio && Date.now() - audioTouchedAt > 3000) {
+      $("adminMedia").checked = !!info.audio.media;
+      $("adminMic").checked = !!info.audio.mic;
     }
     // Posuvník nepřepisuj, když s ním správce zrovna hýbe.
     if (Date.now() - syncTouchedAt > 3000 && Number.isFinite(info.sync)) {
