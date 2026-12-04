@@ -29,25 +29,35 @@ jobs:
 
       - name: Vygenerovat TURN údaje (Cloudflare)
         env:
-          CF_TURN_KEY_ID: ${{ secrets.CF_TURN_KEY_ID }}
-          CF_TURN_API_TOKEN: ${{ secrets.CF_TURN_API_TOKEN }}
+          # Bere secrets, případně i "Variables", kdyby byly uložené tam.
+          CF_TURN_KEY_ID: ${{ secrets.CF_TURN_KEY_ID || vars.CF_TURN_KEY_ID }}
+          CF_TURN_API_TOKEN: ${{ secrets.CF_TURN_API_TOKEN || vars.CF_TURN_API_TOKEN }}
         run: |
           if [ -z "$CF_TURN_KEY_ID" ] || [ -z "$CF_TURN_API_TOKEN" ]; then
-            echo "::warning::Chybí secrets CF_TURN_KEY_ID / CF_TURN_API_TOKEN – stream poběží bez TURN."
-            echo "[]" > web/turn.json
-            exit 0
+            echo "::error::Chybí secrets CF_TURN_KEY_ID nebo CF_TURN_API_TOKEN – stream poběží bez TURN."
+            echo "### ❌ TURN: chybí klíče" >> "$GITHUB_STEP_SUMMARY"
+            echo "V Settings → Secrets and variables → Actions → **Repository secrets** musí být CF_TURN_KEY_ID a CF_TURN_API_TOKEN." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
-          curl -sSf -X POST \
+          CF_TURN_KEY_ID="$(echo -n "$CF_TURN_KEY_ID" | tr -d '[:space:]')"
+          CF_TURN_API_TOKEN="$(echo -n "$CF_TURN_API_TOKEN" | tr -d '[:space:]')"
+          HTTP=$(curl -sS -o resp.json -w "%{http_code}" -X POST \
             "https://rtc.live.cloudflare.com/v1/turn/keys/${CF_TURN_KEY_ID}/credentials/generate-ice-servers" \
             -H "Authorization: Bearer ${CF_TURN_API_TOKEN}" \
             -H "Content-Type: application/json" \
-            -d '{"ttl": 259200}' \
-            | jq -c '.iceServers' > web/turn.json
+            -d '{"ttl": 259200}')
+          if [ "$HTTP" != "200" ] && [ "$HTTP" != "201" ]; then
+            echo "::error::Cloudflare odmítl klíč (HTTP $HTTP). Zkontroluj, že CF_TURN_KEY_ID je Turn Token ID a CF_TURN_API_TOKEN je API token."
+            echo "### ❌ TURN: Cloudflare odmítl klíč (HTTP $HTTP)" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          jq -c '.iceServers' resp.json > web/turn.json
+          rm -f resp.json
           if [ "$(jq 'length' web/turn.json)" -lt 1 ]; then
             echo "::error::Cloudflare nevrátil žádné servery – zkontroluj klíč."
             exit 1
           fi
-          echo "TURN údaje připraveny ($(jq 'length' web/turn.json) záznamy)."
+          echo "### ✅ TURN: údaje připraveny ($(jq '[.[] | select(.username)] | length' web/turn.json) TURN server)" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
