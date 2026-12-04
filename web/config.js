@@ -26,10 +26,9 @@ window.STREAM_CONFIG = {
   ],
 
   // TURN server – potřeba hlavně na mobilních datech.
-  // Zaregistruj se zdarma na https://www.metered.ca/stun-turn ,
-  // vytvoř aplikaci a sem vlož odkaz "API URL" i s apiKey, např.:
-  // "https://tvoje-aplikace.metered.live/api/v1/turn/credentials?apiKey=XXXX"
-  TURN_CREDENTIALS_URL: "",
+  // Soubor turn.json vytváří GitHub Actions automaticky z tajného klíče
+  // (Settings → Secrets). Tady nic neměň.
+  TURN_CREDENTIALS_URL: "turn.json",
 
   // Nebo sem můžeš ručně vložit TURN servery, např.:
   // { urls: "turn:server:443", username: "...", credential: "..." }

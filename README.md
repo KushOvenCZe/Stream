@@ -18,10 +18,16 @@ z tvého zařízení k divákům (WebRTC), takže nepotřebuješ placený server
 1. **Zapni GitHub Pages:** v repozitáři *Settings → Pages → Source* vyber **GitHub Actions**.
    Pak v záložce *Actions* spusť znovu workflow „Web pro diváky“.
    Stránka pro diváky pak poběží na `https://kushovencze.github.io/Stream/`.
-2. **TURN server (důležité na mobilních datech):** zaregistruj se zdarma na
-   [metered.ca](https://www.metered.ca/stun-turn), vytvoř aplikaci a zkopíruj
-   adresu *API URL* (obsahuje `apiKey`). Vlož ji do `web/config.js` do
-   `TURN_CREDENTIALS_URL`. Bez toho se diváci na některých sítích nepřipojí.
+2. **TURN server (důležité na mobilních datech) – Cloudflare, 1 000 GB/měsíc zdarma:**
+   1. Na [dash.cloudflare.com](https://dash.cloudflare.com) otevři *Realtime → TURN Server* a vytvoř klíč.
+      Ulož si **Turn Token ID** a **API Token** (token se ukáže jen jednou).
+   2. Tady v repozitáři: *Settings → Secrets and variables → Actions → New repository secret*.
+      Vytvoř dva:
+      - `CF_TURN_KEY_ID` = Turn Token ID
+      - `CF_TURN_API_TOKEN` = API Token
+   3. V *Actions* spusť „Web pro diváky“ (Run workflow).
+   Od té doby se každý den samy vytvoří dočasné TURN údaje (soubor `turn.json`)
+   a stránka i aplikace si je berou samy. Tajný klíč se nikde neukáže.
 3. **Aplikace:** po každé změně se sama sestaví. Stáhneš ji v *Releases →
    „Aplikace Štístkař Stream (nejnovější)“ → StistkarStream.apk*. V mobilu
    povol instalaci z neznámých zdrojů.

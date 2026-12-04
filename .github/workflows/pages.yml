@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
     paths: ["web/**", ".github/workflows/pages.yml"]
+  schedule:
+    # Každý den obnoví dočasné TURN údaje (platí 3 dny).
+    - cron: "17 3 * * *"
   workflow_dispatch:
 
 permissions:
@@ -23,6 +26,29 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Vygenerovat TURN údaje (Cloudflare)
+        env:
+          CF_TURN_KEY_ID: ${{ secrets.CF_TURN_KEY_ID }}
+          CF_TURN_API_TOKEN: ${{ secrets.CF_TURN_API_TOKEN }}
+        run: |
+          if [ -z "$CF_TURN_KEY_ID" ] || [ -z "$CF_TURN_API_TOKEN" ]; then
+            echo "::warning::Chybí secrets CF_TURN_KEY_ID / CF_TURN_API_TOKEN – stream poběží bez TURN."
+            echo "[]" > web/turn.json
+            exit 0
+          fi
+          curl -sSf -X POST \
+            "https://rtc.live.cloudflare.com/v1/turn/keys/${CF_TURN_KEY_ID}/credentials/generate-ice-servers" \
+            -H "Authorization: Bearer ${CF_TURN_API_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d '{"ttl": 259200}' \
+            | jq -c '.iceServers' > web/turn.json
+          if [ "$(jq 'length' web/turn.json)" -lt 1 ]; then
+            echo "::error::Cloudflare nevrátil žádné servery – zkontroluj klíč."
+            exit 1
+          fi
+          echo "TURN údaje připraveny ($(jq 'length' web/turn.json) záznamy)."
+
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

@@ -16,8 +16,14 @@
     let servers = [...C.ICE_SERVERS, ...(C.EXTRA_ICE_SERVERS || [])];
     if (C.TURN_CREDENTIALS_URL) {
       try {
-        const res = await fetch(C.TURN_CREDENTIALS_URL);
-        const turn = await res.json();
+        // V aplikaci se čerstvé údaje berou z webu (GitHub Pages), ne z APK.
+        const inApp = location.hostname === "appassets.androidplatform.net";
+        const url = /^https?:/.test(C.TURN_CREDENTIALS_URL) || !inApp
+          ? C.TURN_CREDENTIALS_URL
+          : C.VIEWER_URL + C.TURN_CREDENTIALS_URL;
+        const res = await fetch(url, { cache: "no-store" });
+        let turn = await res.json();
+        if (turn && turn.iceServers) turn = turn.iceServers;
         if (Array.isArray(turn)) servers = servers.concat(turn);
       } catch (e) {
         console.warn("TURN se nepodařilo načíst", e);
