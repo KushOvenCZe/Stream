@@ -92,6 +92,8 @@ class CaptureService : Service() {
             val interval = 1000L / FrameBus.fps.coerceIn(5, 60)
             val now = SystemClock.uptimeMillis()
             if (nextTick == 0L || now - nextTick > interval * 3) nextTick = now
+            // Pojistka: zhruba jednou za sekundu zkontroluj, jestli se displej neotočil.
+            if (++tickCount % 30 == 0) resizeIfNeeded()
             grabFrame()
             nextTick += interval
             handler.postAtTime(this, nextTick)
@@ -137,6 +139,7 @@ class CaptureService : Service() {
                 projection = p
                 p.registerCallback(projectionCallback, handler)
                 setupDisplay()
+                getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, handler)
                 startAudio()
                 running = true
                 FrameBus.capturing = true
@@ -218,6 +221,7 @@ class CaptureService : Service() {
         d.surface = r.surface
         reader = r
         width = w; height = h
+        lastJpeg = null
         old?.close()
     }
 
@@ -225,6 +229,17 @@ class CaptureService : Service() {
         super.onConfigurationChanged(newConfig)
         handler.postDelayed({ if (running) resizeIfNeeded() }, 300)
     }
+
+    // Spolehlivější hlídání otočení displeje (některé systémy, třeba HyperOS,
+    // službě změnu konfigurace neohlásí).
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY && running) handler.postDelayed({ if (running) resizeIfNeeded() }, 150)
+        }
+    }
+    private var tickCount = 0
 
     private fun grabFrame() {
         val r = reader ?: return
@@ -329,6 +344,7 @@ class CaptureService : Service() {
     private fun stopCapture() {
         if (!running && projection == null) return
         running = false
+        try { getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener) } catch (_: Exception) {}
         stopAudio()
         nextTick = 0L
         handler.removeCallbacks(ticker)

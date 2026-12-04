@@ -55,6 +55,7 @@
 
   // Vykreslí zprávu do seznamu chatu.
   function renderMessage(list, msg, mineName) {
+    const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
     const li = document.createElement("li");
     li.className = "msg" + (msg.host ? " msg-host" : "") + (msg.system ? " msg-system" : "");
     if (msg.system) {
@@ -68,22 +69,36 @@
       const time = document.createElement("time");
       time.textContent = timeLabel(msg.ts);
       head.append(name, time);
-      const body = document.createElement("p");
-      body.textContent = msg.text;
-      li.append(head, body);
+      li.append(head);
+      if (msg.sticker && C.STICKERS.includes(msg.sticker)) {
+        const img = document.createElement("img");
+        img.className = "msg-sticker";
+        img.src = "stickers/" + msg.sticker;
+        img.alt = "samolepka";
+        img.addEventListener("load", () => { if (nearBottom) list.scrollTop = list.scrollHeight; });
+        li.append(img);
+      } else {
+        const body = document.createElement("p");
+        body.textContent = msg.text;
+        li.append(body);
+      }
     }
-    const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
     list.appendChild(li);
     while (list.children.length > 200) list.firstChild.remove();
     if (nearBottom) list.scrollTop = list.scrollHeight;
   }
 
   // Dvě "sedadla" pro diváky v horní liště.
-  function renderSeats(el, names) {
+  function renderSeats(el, names, onPick) {
     el.innerHTML = "";
     for (let i = 0; i < C.MAX_VIEWERS; i++) {
-      const seat = document.createElement("span");
       const name = names[i];
+      const seat = document.createElement(onPick && name ? "button" : "span");
+      if (onPick && name) {
+        seat.type = "button";
+        seat.addEventListener("click", () => onPick(i, name));
+        seat.setAttribute("aria-label", name + " – možnosti");
+      }
       seat.className = "seat" + (name ? " seat-taken" : "");
       seat.title = name ? name + " se dívá" : "volné místo";
       seat.textContent = name ? name.charAt(0).toUpperCase() : "";
@@ -114,5 +129,26 @@
     } catch (_) { return ""; }
   }
 
-  window.StreamCommon = { turnCount, routeOf, peerOptions, loadIceServers, hostPeerId, randomRoom, clean, renderMessage, renderSeats };
+  // Panel se samolepkami pod chatem. onPick(soubor) se zavolá po výběru.
+  function setupStickers(toggleBtn, panel, onPick) {
+    for (const file of C.STICKERS) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "sticker-btn";
+      b.setAttribute("aria-label", "Poslat samolepku");
+      const img = document.createElement("img");
+      img.src = "stickers/" + file;
+      img.alt = "";
+      img.loading = "lazy";
+      b.append(img);
+      b.addEventListener("click", () => { onPick(file); panel.hidden = true; toggleBtn.setAttribute("aria-expanded", "false"); });
+      panel.append(b);
+    }
+    toggleBtn.addEventListener("click", () => {
+      panel.hidden = !panel.hidden;
+      toggleBtn.setAttribute("aria-expanded", String(!panel.hidden));
+    });
+  }
+
+  window.StreamCommon = { setupStickers, turnCount, routeOf, peerOptions, loadIceServers, hostPeerId, randomRoom, clean, renderMessage, renderSeats };
 })();

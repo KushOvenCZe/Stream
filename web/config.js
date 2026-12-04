@@ -19,6 +19,10 @@ window.STREAM_CONFIG = {
   // Kolik snímků za sekundu posílá aplikace z obrazovky mobilu.
   APP_FPS: 30,
 
+  // Samolepky do chatu (soubory ve složce stickers/). Novou přidáš tak,
+  // že nahraješ obrázek do stickers/ a připíšeš ho sem.
+  STICKERS: ["s1.webp", "s2.webp", "s3.webp", "s4.webp", "s5.webp", "s6.webp", "s7.webp", "s8.webp", "s9.webp"],
+
   // STUN servery (zdarma, pomáhají najít cestu přes router).
   ICE_SERVERS: [
     { urls: "stun:stun.l.google.com:19302" },

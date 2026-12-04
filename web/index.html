@@ -34,7 +34,9 @@
     <aside class="chat" aria-label="Chat">
       <h2>Chat</h2>
       <ul class="messages" id="messages" aria-live="polite"></ul>
+      <div class="sticker-panel" id="stickerPanel" hidden aria-label="Samolepky"></div>
       <form class="composer" id="composer">
+        <button type="button" class="btn btn-icon" id="stickerBtn" aria-expanded="false" aria-controls="stickerPanel" title="Samolepky">🍀</button>
         <input id="chatInput" maxlength="300" placeholder="Napiš zprávu" autocomplete="off" disabled>
         <button class="btn btn-gold" id="sendBtn" disabled>Poslat</button>
       </form>

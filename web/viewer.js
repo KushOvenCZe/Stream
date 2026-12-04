@@ -76,7 +76,10 @@
   function setChatEnabled(on) {
     input.disabled = !on;
     sendBtn.disabled = !on;
+    $("stickerBtn").disabled = !on;
+    if (!on) $("stickerPanel").hidden = true;
   }
+  setChatEnabled(false);
 
   function scheduleRetry() {
     if (full) return;
@@ -122,6 +125,14 @@
         setLive(!!msg.live);
       } else if (msg.t === "viewers") {
         S.renderSeats($("seats"), msg.names || []);
+      } else if (msg.t === "kicked") {
+        full = true; // už se znovu nepřipojovat
+        clearTimeout(retryTimer);
+        video.srcObject = null;
+        $("livePill").textContent = "Offline";
+        $("livePill").classList.remove("is-live");
+        showEmpty("Streamer tě ze streamu odpojil", "Do konce tohoto vysílání se nemůžeš vrátit.");
+        setChatEnabled(false);
       } else if (msg.t === "full") {
         full = true;
         showEmpty("Stream je plný", "Sledovat můžou najednou jen " + C.MAX_VIEWERS + " lidé. Zkus to později.");
@@ -196,6 +207,10 @@
   });
 
   // ---------- chat ----------
+  S.setupStickers($("stickerBtn"), $("stickerPanel"), (file) => {
+    if (conn && conn.open) conn.send({ t: "chat", sticker: file });
+  });
+
   $("composer").addEventListener("submit", (e) => {
     e.preventDefault();
     const text = S.clean(input.value, 300);

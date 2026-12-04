@@ -56,6 +56,7 @@
   // ---------- stav ----------
   const viewers = new Map(); // peerId -> { conn, call, name }
   const history = [];
+  const blocked = new Set(); // jména vyhozených diváků (do konce vysílání)
   let stream = null;
   let nativeStop = null;
   let fpsTimer = null;
@@ -65,8 +66,9 @@
   }
 
   function updateSeats() {
-    const names = [...viewers.values()].map((v) => v.name);
-    S.renderSeats($("seats"), names);
+    const list = [...viewers.entries()];
+    const names = list.map(([, v]) => v.name);
+    S.renderSeats($("seats"), names, (i) => askKick(list[i][0]));
     broadcast({ t: "viewers", names });
   }
 
@@ -75,8 +77,60 @@
     if (history.length > 40) history.shift();
     S.renderMessage(messages, msg);
     broadcast(msg);
-    if (notify && native && native.notifyChat && !msg.host) native.notifyChat(msg.name || "", msg.text);
+    if (notify && native && native.notifyChat && !msg.host) native.notifyChat(msg.name || "", msg.sticker ? "🍀 poslal(a) samolepku" : msg.text);
   }
+
+  // Poznámka jen pro streamera (diváci ji nevidí), volitelně s tlačítkem.
+  function hostNote(text, actionLabel, action) {
+    const li = document.createElement("li");
+    li.className = "msg msg-system";
+    li.textContent = text;
+    if (actionLabel) {
+      const b = document.createElement("button");
+      b.className = "msg-action";
+      b.textContent = actionLabel;
+      b.addEventListener("click", () => { action(); b.remove(); });
+      li.append(b);
+    }
+    messages.append(li);
+    messages.scrollTop = messages.scrollHeight;
+  }
+
+  // ---------- vyhození diváka ----------
+  let kickTarget = null;
+  function askKick(peerId) {
+    const v = viewers.get(peerId);
+    if (!v) return;
+    kickTarget = peerId;
+    $("kickTitle").textContent = "Vyhodit ze streamu?";
+    $("kickText").textContent = v.name + " se odpojí a do konce vysílání se nebude moct vrátit.";
+    $("kickConfirm").textContent = "Vyhodit";
+    $("kickDialog").showModal();
+    $("kickCancel").focus();
+  }
+  $("kickCancel").addEventListener("click", () => $("kickDialog").close());
+  $("kickConfirm").addEventListener("click", () => {
+    $("kickDialog").close();
+    const id = kickTarget;
+    const v = viewers.get(id);
+    if (!v) return;
+    const name = v.name;
+    v.kicked = true;
+    blocked.add(name.toLowerCase());
+    try { v.conn.send({ t: "kicked" }); } catch (_) {}
+    setTimeout(() => {
+      if (v.call) v.call.close();
+      v.conn.close();
+      viewers.delete(id);
+      updateSeats();
+    }, 400);
+    system(name + " byl(a) ze streamu vyhozen(a).");
+    hostNote("Může se vrátit, až mu/jí to povolíš.", "Povolit návrat", () => {
+      blocked.delete(name.toLowerCase());
+      hostNote(name + " se teď může znovu připojit stejným odkazem.");
+    });
+    goLive.focus();
+  });
 
   function system(text) {
     addMessage({ t: "chat", system: true, text, ts: Date.now() });
@@ -167,6 +221,11 @@
           return;
         }
         const name = S.clean(conn.metadata && conn.metadata.name, 24) || "Divák";
+        if (blocked.has(name.toLowerCase())) {
+          conn.send({ t: "kicked" });
+          setTimeout(() => conn.close(), 800);
+          return;
+        }
         viewers.set(conn.peer, { conn, call: null, name });
         conn.send({ t: "hello", live: !!stream, history });
         updateSeats();
@@ -180,6 +239,10 @@
       conn.on("data", (msg) => {
         const v = viewers.get(conn.peer);
         if (!v || !msg || msg.t !== "chat") return;
+        if (msg.sticker) {
+          if (C.STICKERS.includes(msg.sticker)) addMessage({ t: "chat", name: v.name, sticker: msg.sticker, text: "poslal(a) samolepku", ts: Date.now() }, true);
+          return;
+        }
         const text = S.clean(msg.text, 300);
         if (text) addMessage({ t: "chat", name: v.name, text, ts: Date.now() }, true);
       });
@@ -190,7 +253,7 @@
         if (v.call) v.call.close();
         viewers.delete(conn.peer);
         updateSeats();
-        system(v.name + " odešel/odešla");
+        if (!v.kicked) system(v.name + " odešel/odešla");
       });
     });
   }
@@ -367,6 +430,7 @@
     }
     stream = null;
     if (mixCtx) { mixCtx.close().catch(() => {}); mixCtx = null; }
+    blocked.clear(); // po konci vysílání se vyhození můžou zase vrátit
     if (nativeStop) { nativeStop(); nativeStop = null; }
     clearInterval(fpsTimer);
     for (const v of viewers.values()) if (v.call) { v.call.close(); v.call = null; }
@@ -379,6 +443,10 @@
   goLive.addEventListener("click", () => (stream ? stopLive() : startLive()));
 
   // ---------- chat ----------
+  S.setupStickers($("stickerBtn"), $("stickerPanel"), (file) => {
+    addMessage({ t: "chat", host: true, name: C.STREAMER_NAME, sticker: file, text: "poslal samolepku", ts: Date.now() });
+  });
+
   $("composer").addEventListener("submit", (e) => {
     e.preventDefault();
     const text = S.clean($("chatInput").value, 300);
