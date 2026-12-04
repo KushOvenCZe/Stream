@@ -112,11 +112,17 @@
 
   // ---------- Cloudflare SFU: video se stahuje z Cloudflare ----------
   let hostSfu = null, sub = null, pullGen = 0, pullRetry = null;
+  // Zvuk z Cloudflare hraje samostatně – zaseknutý obraz ho nepřeruší.
+  const sfuAudio = new Audio();
+  sfuAudio.autoplay = true;
+  sfuAudio.hidden = true;
+  document.body.appendChild(sfuAudio);
   const otherMics = new Map(); // vid -> { s, name, pc, el }
 
   function closeSub() {
     if (sub) { try { sub.pc.close(); } catch (_) {} }
     sub = null;
+    sfuAudio.srcObject = null;
   }
 
   async function pullVideo() {
@@ -125,15 +131,17 @@
     closeSub();
     if (!hostSfu || !live || stopped) return;
     const remoteSession = hostSfu;
-    let tracks = [];
     try {
       const res = await SFU.pull(
         [{ sessionId: remoteSession, trackName: "video" }, { sessionId: remoteSession, trackName: "audio" }],
         (track) => {
           if (gen !== pullGen) return;
-          tracks = tracks.filter((t) => t.kind !== track.kind).concat(track);
-          video.srcObject = new MediaStream(tracks);
-          lastFrameAt = Date.now();
+          if (track.kind === "video") {
+            video.srcObject = new MediaStream([track]);
+            lastFrameAt = Date.now();
+          } else {
+            sfuAudio.srcObject = new MediaStream([track]);
+          }
           playWithSound();
         }
       );
@@ -354,6 +362,7 @@
     if (!on) {
       pullGen++; closeSub(); hostSfu = null;
       video.srcObject = null;
+      sfuAudio.srcObject = null;
       try { if (call) call.close(); } catch (_) {}
       call = null;
       showEmpty("Stream teď neběží", "Jakmile " + C.STREAMER_NAME + " začne vysílat, obraz se tu objeví sám.");
@@ -418,6 +427,9 @@
     if (connected && live) {
       if (hasVideo()) {
         $("empty").hidden = true;
+      } else if (hostSfu && sub && inbound && inbound.recvFps > 0) {
+        // Data z Cloudflare chodí, jen se čeká na celý snímek – nic nerestartovat.
+        showEmpty("Načítám obraz…", "Čekám na celý snímek…");
       } else if (now - lastVideoAsk > (hostSfu ? 9000 : 6000)) {
         lastVideoAsk = now;
         showEmpty("Načítám obraz…", "Obraz nepřichází, žádám o něj znovu…");
@@ -516,6 +528,14 @@
   let soundBlocked = false, playId = 0;
   function playWithSound() {
     const id = ++playId;
+    if (sfuAudio.srcObject) {
+      sfuAudio.muted = false;
+      sfuAudio.play().catch((e) => {
+        if (e && e.name === "AbortError") return;
+        soundBlocked = true;
+        $("unmute").hidden = false;
+      });
+    }
     video.muted = false;
     video.play().then(() => {
       if (id !== playId) return;
@@ -532,7 +552,8 @@
   }
   function unlockSound() {
     for (const m of otherMics.values()) if (m.el.paused && m.el.srcObject) m.el.play().catch(() => {});
-    if (!soundBlocked || !video.srcObject) return;
+    if (sfuAudio.srcObject && sfuAudio.paused) { sfuAudio.muted = false; sfuAudio.play().catch(() => {}); }
+    if (!soundBlocked || !(video.srcObject || sfuAudio.srcObject)) return;
     soundBlocked = false;
     video.muted = false;
     video.play().catch(() => {});
@@ -695,7 +716,7 @@
   });
 
   // Háček pro automatické testy.
-  window.__viewer = { get conn() { return conn; }, get session() { return session; }, get sub() { return sub; }, get hostSfu() { return hostSfu; } };
+  window.__viewer = { audioEl: sfuAudio, get conn() { return conn; }, get session() { return session; }, get sub() { return sub; }, get hostSfu() { return hostSfu; } };
 
   start();
 })();

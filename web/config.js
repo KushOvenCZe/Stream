@@ -47,6 +47,11 @@ window.STREAM_CONFIG = {
   // a Cloudflare ho rozešle všem divákům. Prázdné = posílat každému zvlášť.
   SFU_URL: "https://stistkar-sfu.kushoven-6671.workers.dev",
 
+  // Přes Cloudflare dostávají všichni diváci stejný proud, proto musí stačit
+  // i slabšímu telefonu/lince diváka. 30 fps a 4 Mb/s je plynulé a ostré.
+  SFU_MAX_FPS: 30,
+  SFU_MAX_BITRATE_KBPS: 4000,
+
   // STUN servery (zdarma, pomáhají najít cestu přes router).
   ICE_SERVERS: [
     { urls: "stun:stun.l.google.com:19302" },

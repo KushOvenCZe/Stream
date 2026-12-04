@@ -208,8 +208,9 @@
 
   // Pevné meze datového toku pro video (Chrome je bere z SDP): nedovolí
   // enkodéru spadnout pod minimum → obraz se nerozmazává.
-  function tuneBitrate(sdp) {
-    const min = C.MIN_BITRATE_KBPS, max = C.MAX_BITRATE_KBPS, start = C.START_BITRATE_KBPS;
+  function tuneBitrate(sdp, maxOverride) {
+    const max = maxOverride || C.MAX_BITRATE_KBPS;
+    const min = Math.min(C.MIN_BITRATE_KBPS, max), start = Math.min(C.START_BITRATE_KBPS, max);
     if (!min) return sdp;
     const lines = sdp.split("\r\n");
     const mIdx = lines.findIndex((l) => l.startsWith("m=video"));

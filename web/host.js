@@ -157,7 +157,7 @@
     // Statistiky odesílání každé 2 s
     if (stream && sfuPub) {
       sfuOut = await S.outboundStats(sfuPub.pc);
-      if (statTick % 5 === 0) limitBitrate({ peerConnection: sfuPub.pc });
+      if (statTick % 5 === 0) limitBitrate({ peerConnection: sfuPub.pc }, true);
     }
     if (stream) {
       for (const v of viewers.values()) if (v.call) {
@@ -313,15 +313,21 @@
   }
 
   // ---------- volání diváků ----------
-  function limitBitrate(call) {
+  function limitBitrate(call, sfu) {
     const pc = call.peerConnection;
     if (!pc) return;
     for (const sender of pc.getSenders()) {
       if (!sender.track || sender.track.kind !== "video") continue;
       const p = sender.getParameters();
       if (!p.encodings || !p.encodings.length) p.encodings = [{}];
-      p.encodings[0].maxBitrate = C.MAX_BITRATE_KBPS * 1000;
-      delete p.encodings[0].maxFramerate; // bez limitu fps
+      if (sfu) {
+        // Jeden proud pro všechny diváky – musí ho zvládnout i ten slabší.
+        p.encodings[0].maxBitrate = (C.SFU_MAX_BITRATE_KBPS || 4000) * 1000;
+        p.encodings[0].maxFramerate = C.SFU_MAX_FPS || 30;
+      } else {
+        p.encodings[0].maxBitrate = C.MAX_BITRATE_KBPS * 1000;
+        delete p.encodings[0].maxFramerate; // bez limitu fps
+      }
       p.encodings[0].scaleResolutionDownBy = 1; // pevné rozlišení, nikdy nezmenšovat
       p.degradationPreference = "maintain-resolution"; // nikdy nezmenšovat obraz
       sender.setParameters(p).catch(() => {});
@@ -354,13 +360,13 @@
       if (a) items.push({ track: a, name: "audio" });
       const pub = await SFU.publish(items, {
         transformOffer: S.preferH264,
-        transformAnswer: S.tuneBitrate
+        transformAnswer: (sdp) => S.tuneBitrate(sdp, C.SFU_MAX_BITRATE_KBPS || 4000)
       });
       if (!stream) { try { pub.pc.close(); } catch (_) {} return false; }
       if (sfuPub) { try { sfuPub.pc.close(); } catch (_) {} }
       sfuPub = pub;
       // Pevné rozlišení a strop datového toku i pro odesílání do Cloudflare.
-      limitBitrate({ peerConnection: pub.pc });
+      limitBitrate({ peerConnection: pub.pc }, true);
       // Když spojení s Cloudflare spadne, naváže se znovu.
       pub.pc.addEventListener("connectionstatechange", () => {
         if (sfuPub !== pub) return;
