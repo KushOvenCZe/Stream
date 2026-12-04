@@ -140,7 +140,7 @@
     for (const v of [...viewers.values()]) {
       const st = v.conn.peerConnection ? v.conn.peerConnection.connectionState : "";
       if (now - v.lastSeen > DEAD_AFTER_MS || st === "failed" || st === "closed") dropViewer(v.vid, true);
-      else safeSend(v.conn, { t: "ping", live: !!stream });
+      else safeSend(v.conn, { t: "ping", live: !!stream, overlay: layoutOverlay });
     }
     // Statistiky odesílání každé 2 s
     if (stream) {
@@ -157,7 +157,7 @@
   function addMessage(msg, notify) {
     history.push(msg);
     if (history.length > 40) history.shift();
-    S.renderMessage(messages, msg);
+    S.renderMessage(messages, msg, null, !!msg.host);
     broadcast(msg);
     if (notify && native && native.notifyChat && !msg.host) native.notifyChat(msg.name || "", msg.sticker ? "🍀 poslal(a) samolepku" : msg.text);
   }
@@ -223,6 +223,7 @@
   // ---------- práva správce ----------
   // Divák napíše do chatu ADMIN_PHRASE → vidí stav vysílače a může vyhazovat.
   const adminVids = new Set();
+  let layoutOverlay = localStorage.getItem("layoutOverlay") !== "0"; // chat přes video (u videa na výšku)
   function normalize(t) {
     return String(t || "").toLowerCase().replace(/[!?.,"'„“]/g, "").replace(/\s+/g, " ").trim();
   }
@@ -431,7 +432,7 @@
         accepted = true;
         const v = { vid, peerId: conn.peer, conn, call: null, name, lastSeen: Date.now(), stats: null };
         viewers.set(vid, v);
-        safeSend(conn, { t: "hello", live: !!stream, history });
+        safeSend(conn, { t: "hello", live: !!stream, history, overlay: layoutOverlay });
         updateSeats();
         if (adminVids.has(vid)) setAdmin(vid, true, false);
         const returning = old || pendingLeave.has(vid);
@@ -467,6 +468,13 @@
           if (typeof msg.media === "boolean") setMediaAudio(msg.media);
           if (typeof msg.mic === "boolean") setMic(msg.mic);
           for (const x of viewers.values()) if (adminVids.has(x.vid)) sendAdminInfo(x);
+          return;
+        }
+        if (msg.t === "layout" && adminVids.has(vid)) {
+          layoutOverlay = msg.overlay !== false;
+          localStorage.setItem("layoutOverlay", layoutOverlay ? "1" : "0");
+          broadcast({ t: "layout", overlay: layoutOverlay });
+          hostNote("Chat přes video: " + (layoutOverlay ? "zapnuto" : "vypnuto") + " (" + v.name + ").");
           return;
         }
         if (msg.t === "sync" && adminVids.has(vid)) {

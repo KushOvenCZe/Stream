@@ -54,8 +54,8 @@
   }
 
   // Vykreslí zprávu do seznamu chatu.
-  function renderMessage(list, msg, mineName) {
-    const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+  function renderMessage(list, msg, mineName, force) {
+    const nearBottom = force || list.scrollHeight - list.scrollTop - list.clientHeight < 120;
     const li = document.createElement("li");
     li.className = "msg" + (msg.host ? " msg-host" : "") + (msg.system ? " msg-system" : "");
     if (msg.system) {
@@ -146,10 +146,15 @@
       b.addEventListener("click", () => { onPick(file); panel.hidden = true; toggleBtn.setAttribute("aria-expanded", "false"); });
       panel.append(b);
     }
-    toggleBtn.addEventListener("click", () => {
+    const close = () => { panel.hidden = true; toggleBtn.setAttribute("aria-expanded", "false"); };
+    toggleBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
       panel.hidden = !panel.hidden;
       toggleBtn.setAttribute("aria-expanded", String(!panel.hidden));
     });
+    // Klepnutí jinam nebo Esc panel zavře.
+    document.addEventListener("click", (e) => { if (!panel.hidden && !panel.contains(e.target)) close(); });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
   }
 
   // Z H.264 (Annex B) vytáhne SPS a sestaví řetězec kodeku, např. "avc1.42c01f".

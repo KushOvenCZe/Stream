@@ -2,22 +2,23 @@
 <html lang="cs">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#15132a">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#07060b">
   <title>Štístkař – stream</title>
   <link rel="stylesheet" href="style.css">
 </head>
-<body>
+<body class="viewer">
   <header class="bar">
     <h1 class="brand">
-      <svg viewBox="0 0 32 32" aria-hidden="true"><g fill="#f5c443"><circle cx="11" cy="11" r="6"/><circle cx="21" cy="11" r="6"/><circle cx="11" cy="21" r="6"/><circle cx="21" cy="21" r="6"/></g><path d="M16 16 Q20 26 27 29" stroke="#f5c443" stroke-width="2.5" fill="none" stroke-linecap="round"/></svg>
+      <svg viewBox="0 0 32 32" aria-hidden="true"><g fill="#d9ad45"><circle cx="11" cy="11" r="6"/><circle cx="21" cy="11" r="6"/><circle cx="11" cy="21" r="6"/><circle cx="21" cy="21" r="6"/></g><path d="M16 16 Q20 26 27 29" stroke="#d9ad45" stroke-width="2.5" fill="none" stroke-linecap="round"/></svg>
       <span id="streamerName">Štístkař</span>
     </h1>
     <span class="live-pill" id="livePill">Offline</span>
+    <button type="button" class="btn btn-admin" id="adminBtn" hidden aria-controls="adminPanel" aria-expanded="false">Správce</button>
     <div class="seats" id="seats"></div>
   </header>
 
-  <main class="stage">
+  <main class="stage" id="stage">
     <section class="screen" id="screen" aria-label="Stream">
       <video id="video" playsinline autoplay muted></video>
       <div class="screen-empty" id="empty">
@@ -33,12 +34,29 @@
     </section>
 
     <aside class="chat" aria-label="Chat">
-      <details class="admin" id="adminPanel" hidden open>
-        <summary>Správce streamu</summary>
+      <ul class="messages" id="messages" aria-live="polite"></ul>
+      <div class="composer-wrap">
+        <div class="sticker-panel" id="stickerPanel" hidden aria-label="Samolepky"></div>
+        <form class="composer" id="composer">
+          <button type="button" class="btn btn-icon" id="stickerBtn" aria-expanded="false" aria-controls="stickerPanel" aria-label="Samolepky">🍀</button>
+          <input id="chatInput" maxlength="300" placeholder="Napiš zprávu" autocomplete="off" enterkeyhint="send" disabled>
+          <button class="btn btn-gold" id="sendBtn" disabled>Poslat</button>
+        </form>
+      </div>
+    </aside>
+
+    <!-- Panel správce: vysouvá se přes chat, má vlastní posouvání. -->
+    <section class="admin-sheet" id="adminPanel" hidden aria-label="Správce streamu">
+      <div class="admin-head">
+        <h2>Správce streamu</h2>
+        <button type="button" class="btn" id="adminClose">Zavřít</button>
+      </div>
+      <div class="admin-body">
         <div class="switches">
           <label class="switch"><input type="checkbox" id="adminMyMic"> Mluvit do streamu (tento telefon)</label>
           <label class="switch"><input type="checkbox" id="adminMedia" checked> Zvuk videa</label>
           <label class="switch"><input type="checkbox" id="adminMic"> Mikrofon vysílacího telefonu</label>
+          <label class="switch"><input type="checkbox" id="adminOverlay" checked> Chat přes video (u videa na výšku)</label>
         </div>
         <p class="note" id="myMicNote" hidden></p>
         <p class="note" id="adminMine"></p>
@@ -55,16 +73,8 @@
           <input type="range" id="adminSync" min="-800" max="800" step="2" aria-label="Hrubé nastavení">
         </div>
         <p class="note">Zvuk napřed před obrazem → plus. Obraz napřed → mínus.</p>
-      </details>
-      <h2>Chat</h2>
-      <ul class="messages" id="messages" aria-live="polite"></ul>
-      <div class="sticker-panel" id="stickerPanel" hidden aria-label="Samolepky"></div>
-      <form class="composer" id="composer">
-        <button type="button" class="btn btn-icon" id="stickerBtn" aria-expanded="false" aria-controls="stickerPanel" title="Samolepky">🍀</button>
-        <input id="chatInput" maxlength="300" placeholder="Napiš zprávu" autocomplete="off" disabled>
-        <button class="btn btn-gold" id="sendBtn" disabled>Poslat</button>
-      </form>
-    </aside>
+      </div>
+    </section>
   </main>
 
   <div class="name-gate" id="nameGate" hidden>

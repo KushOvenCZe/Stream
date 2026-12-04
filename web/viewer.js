@@ -184,15 +184,21 @@
     switch (msg.t) {
       case "ping":
         safeSend({ t: "pong" });
+        if (typeof msg.overlay === "boolean" && msg.overlay !== overlayOn) setOverlay(msg.overlay);
         if (msg.live !== live) setLive(!!msg.live);
         break;
       case "hello":
         messages.innerHTML = "";
-        (msg.history || []).forEach((m) => S.renderMessage(messages, m, myName));
+        (msg.history || []).forEach((m) => S.renderMessage(messages, m, myName, true));
+        if (typeof msg.overlay === "boolean") setOverlay(msg.overlay);
         setLive(!!msg.live);
         break;
       case "chat":
-        S.renderMessage(messages, msg, myName);
+        // Vlastní zprávu vždy ukaž (posuň na konec), cizí jen když jsi dole.
+        S.renderMessage(messages, msg, myName, !msg.host && !msg.system && msg.name === myName);
+        break;
+      case "layout":
+        setOverlay(msg.overlay !== false);
         break;
       case "live":
         setLive(!!msg.live);
@@ -207,9 +213,9 @@
         startMicCall();
         break;
       case "admin":
-        $("adminPanel").hidden = !msg.on;
-        if (!msg.on && myMicOn) setMyMic(false);
-        S.renderMessage(messages, { system: true, text: msg.on ? "Máš práva správce – nahoře vidíš stav vysílače." : "Práva správce ti byla odebrána." });
+        $("adminBtn").hidden = !msg.on;
+        if (!msg.on) { openAdmin(false); if (myMicOn) setMyMic(false); }
+        S.renderMessage(messages, { system: true, text: msg.on ? "Máš práva správce – otevřeš je tlačítkem Správce nahoře." : "Práva správce ti byla odebrána." }, null, true);
         break;
       case "adminInfo":
         renderAdmin(msg);
@@ -338,10 +344,48 @@
   });
 
   // ---------- video ovládání ----------
+  // ---------- rozložení: chat přes video u videa na výšku ----------
+  let overlayOn = true, portrait = false;
+  function applyLayout() {
+    document.body.classList.toggle("overlay-chat", overlayOn && portrait);
+    document.body.classList.toggle("portrait", portrait);
+    // Video přes celou plochu bez černých pruhů, když se poměr stran liší jen málo
+    // (ořízne se jen kousek okraje, typicky stavová lišta).
+    const st = $("stage").getBoundingClientRect();
+    let fill = false;
+    if (overlayOn && portrait && video.videoWidth && st.height) {
+      const diff = Math.abs((video.videoWidth / video.videoHeight) / (st.width / st.height) - 1);
+      fill = diff < 0.15;
+    }
+    document.body.classList.toggle("fill-video", fill);
+    messages.scrollTop = messages.scrollHeight;
+  }
+  function setOverlay(on) {
+    overlayOn = !!on;
+    $("adminOverlay").checked = overlayOn;
+    applyLayout();
+  }
   video.addEventListener("resize", () => {
     if (!video.videoWidth) return;
-    $("screen").classList.toggle("is-portrait", video.videoHeight > video.videoWidth);
+    portrait = video.videoHeight > video.videoWidth;
+    $("screen").classList.toggle("is-portrait", portrait);
     $("screen").style.setProperty("--ar", video.videoWidth + " / " + video.videoHeight);
+    applyLayout();
+  });
+  // Klávesnice / otočení → zůstaň na konci chatu.
+  window.addEventListener("resize", applyLayout);
+
+  // ---------- panel správce ----------
+  function openAdmin(open) {
+    $("adminPanel").hidden = !open;
+    $("adminBtn").setAttribute("aria-expanded", String(open));
+    if (open) $("adminClose").focus(); else if (!$("adminBtn").hidden) $("adminBtn").focus({ preventScroll: true });
+  }
+  $("adminBtn").addEventListener("click", () => openAdmin($("adminPanel").hidden));
+  $("adminClose").addEventListener("click", () => openAdmin(false));
+  $("adminOverlay").addEventListener("change", () => {
+    setOverlay($("adminOverlay").checked);
+    safeSend({ t: "layout", overlay: $("adminOverlay").checked });
   });
 
   $("unmute").addEventListener("click", () => {
@@ -405,7 +449,7 @@
     return v > 0 ? "+" + v + " ms (zvuk později)" : v < 0 ? v + " ms (obraz později)" : "0 ms";
   }
   function renderAdmin(info) {
-    $("adminPanel").hidden = false;
+    $("adminBtn").hidden = false;
     $("adminStatus").textContent = String(info.status || "");
     $("adminStats").textContent = String(info.stats || "");
     const ul = $("adminViewers");
