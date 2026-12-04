@@ -139,6 +139,7 @@
         attempts = 0;
         lastHostMsg = Date.now();
         setChatEnabled(true);
+        if (myMicOn) setTimeout(startMicCall, 1500); // po obnovení spojení znovu poslat hlas
       });
       conn.on("data", (msg) => { if (my === session) onHostMessage(msg); });
       conn.on("close", () => {
@@ -202,8 +203,12 @@
       case "kicked":
         stopForGood("Streamer tě ze streamu odpojil", "Do konce tohoto vysílání se nemůžeš vrátit.");
         break;
+      case "micResend":
+        startMicCall();
+        break;
       case "admin":
         $("adminPanel").hidden = !msg.on;
+        if (!msg.on && myMicOn) setMyMic(false);
         S.renderMessage(messages, { system: true, text: msg.on ? "Máš práva správce – nahoře vidíš stav vysílače." : "Práva správce ti byla odebrána." });
         break;
       case "adminInfo":
@@ -360,6 +365,39 @@
   });
 
   // ---------- panel správce ----------
+  // ---------- můj mikrofon (správce mluví do streamu) ----------
+  let myMicOn = false, micStream = null, micCall = null;
+  function micNote(t) { $("myMicNote").hidden = !t; $("myMicNote").textContent = t || ""; }
+  function startMicCall() {
+    if (!myMicOn || !micStream || !peer || !(conn && conn.open)) return;
+    try { if (micCall) micCall.close(); } catch (_) {}
+    micCall = peer.call(hostId, micStream, { metadata: { type: "mic", vid } });
+    micNote("Mluvíš do streamu – ostatní tě slyší.");
+  }
+  async function setMyMic(on) {
+    myMicOn = on;
+    $("adminMyMic").checked = on;
+    if (on) {
+      try {
+        if (!micStream || micStream.getAudioTracks().every((t) => t.readyState === "ended")) {
+          micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+        }
+        startMicCall();
+      } catch (e) {
+        myMicOn = false;
+        $("adminMyMic").checked = false;
+        micNote("Mikrofon se nepodařilo zapnout. Povol ho prohlížeči v nastavení stránky.");
+      }
+    } else {
+      try { if (micCall) micCall.close(); } catch (_) {}
+      micCall = null;
+      if (micStream) micStream.getTracks().forEach((t) => t.stop());
+      micStream = null;
+      micNote("");
+    }
+  }
+  $("adminMyMic").addEventListener("change", () => setMyMic($("adminMyMic").checked));
+
   let kickVid = null, syncTouchedAt = 0, audioTouchedAt = 0;
   $("adminMedia").addEventListener("change", () => { audioTouchedAt = Date.now(); safeSend({ t: "audio", media: $("adminMedia").checked }); });
   $("adminMic").addEventListener("change", () => { audioTouchedAt = Date.now(); safeSend({ t: "audio", mic: $("adminMic").checked }); });

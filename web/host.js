@@ -119,6 +119,8 @@
     viewers.delete(vid);
     try { if (v.call) v.call.close(); } catch (_) {}
     try { v.conn.close(); } catch (_) {}
+    releaseViewerAudio(v);
+    detachRemoteMic(vid);
     updateSeats();
     if (announce) {
       // Ohlas odchod až za chvíli – když se divák hned vrátí (obnovil stránku), nic se nepíše.
@@ -226,7 +228,7 @@
   }
   function setAdmin(vid, on, announce) {
     const v = viewers.get(vid);
-    if (on) adminVids.add(vid); else adminVids.delete(vid);
+    if (on) adminVids.add(vid); else { adminVids.delete(vid); detachRemoteMic(vid); }
     if (!v) return;
     safeSend(v.conn, { t: "admin", on });
     if (on) sendAdminInfo(v);
@@ -278,6 +280,52 @@
     }
   }
 
+  // ---------- vlastní mix zvuku pro každého diváka ----------
+  // Každý divák dostane zvuk streamu + hlasy ostatních správců, ale ne svůj vlastní
+  // (aby se neslyšel zpožděně).
+  const remoteMics = new Map(); // vid správce -> { call, src, gain, el }
+
+  function viewerStream(v) {
+    if (!mixCtx || !delayNode) return stream;
+    if (!v.dest) {
+      v.dest = mixCtx.createMediaStreamDestination();
+      delayNode.connect(v.dest);
+      for (const [spk, rm] of remoteMics) if (spk !== v.vid) rm.gain.connect(v.dest);
+    }
+    return new MediaStream([...stream.getVideoTracks(), ...v.dest.stream.getAudioTracks()]);
+  }
+
+  function releaseViewerAudio(v) {
+    if (!v.dest) return;
+    try { delayNode && delayNode.disconnect(v.dest); } catch (_) {}
+    for (const rm of remoteMics.values()) { try { rm.gain.disconnect(v.dest); } catch (_) {} }
+    v.dest = null;
+  }
+
+  function attachRemoteMic(vid, call, remote) {
+    detachRemoteMic(vid);
+    if (!mixCtx) { call.close(); return; }
+    // Chrome pustí zvuk z WebRTC do Web Audio jen když je stopa i v přehrávači.
+    const el = new Audio();
+    el.srcObject = remote; el.muted = true; el.play().catch(() => {});
+    const src = mixCtx.createMediaStreamSource(remote);
+    const gain = mixCtx.createGain();
+    src.connect(gain);
+    for (const v of viewers.values()) if (v.dest && v.vid !== vid) gain.connect(v.dest);
+    remoteMics.set(vid, { call, src, gain, el });
+    const who = viewers.get(vid);
+    hostNote((who ? who.name : "Správce") + " mluví do streamu.");
+  }
+
+  function detachRemoteMic(vid, onlyCall) {
+    const rm = remoteMics.get(vid);
+    if (!rm || (onlyCall && rm.call !== onlyCall)) return;
+    remoteMics.delete(vid);
+    try { rm.src.disconnect(); rm.gain.disconnect(); } catch (_) {}
+    try { rm.el.srcObject = null; } catch (_) {}
+    try { rm.call.close(); } catch (_) {}
+  }
+
   function callViewer(vid) {
     const v = viewers.get(vid);
     if (!v || !stream) return;
@@ -285,7 +333,7 @@
     if (v.lastCallAt && now - v.lastCallAt < 3000) return; // ne moc často
     v.lastCallAt = now;
     if (v.call) { try { v.call.close(); } catch (_) {} }
-    const call = peer.call(v.peerId, stream, { sdpTransform: (sdp) => S.tuneBitrate(S.preferH264(sdp)) });
+    const call = peer.call(v.peerId, viewerStream(v), { sdpTransform: (sdp) => S.tuneBitrate(S.preferH264(sdp)) });
     v.call = call;
     v.stats = null;
     setTimeout(() => limitBitrate(call), 800);
@@ -331,6 +379,17 @@
       } else {
         console.warn(err);
       }
+    });
+
+    // Správce posílá svůj mikrofon (hlas do streamu).
+    peer.on("call", (call) => {
+      const meta = call.metadata || {};
+      const vid = S.clean(meta.vid, 40);
+      if (meta.type !== "mic" || !adminVids.has(vid) || !viewers.has(vid) || !mixCtx) { call.close(); return; }
+      call.answer();
+      call.on("stream", (remote) => attachRemoteMic(vid, call, remote));
+      call.on("close", () => detachRemoteMic(vid, call));
+      call.on("error", () => detachRemoteMic(vid, call));
     });
 
     peer.on("connection", (conn) => {
@@ -787,7 +846,8 @@
       setLiveUI(true);
       renderViewerStats();
       broadcast({ t: "live", live: true });
-      for (const v of viewers.values()) { v.lastCallAt = 0; callViewer(v.vid); }
+      for (const v of viewers.values()) { v.dest = null; v.lastCallAt = 0; callViewer(v.vid); }
+      for (const v of viewers.values()) if (adminVids.has(v.vid)) safeSend(v.conn, { t: "micResend" });
       status("Vysíláš.");
     } catch (e) {
       console.warn(e);
@@ -806,6 +866,8 @@
     }
     stream = null;
     if (micTrack) { micTrack.stop(); micTrack = null; micSource = null; }
+    for (const vid of [...remoteMics.keys()]) detachRemoteMic(vid);
+    for (const v of viewers.values()) v.dest = null;
     if (mixCtx) { mixCtx.close().catch(() => {}); mixCtx = null; delayNode = null; gainMedia = null; gainMic = null; }
     blocked.clear(); // po konci vysílání se vyhození můžou zase vrátit
     if (nativeStop) { nativeStop(); nativeStop = null; }

@@ -36,9 +36,11 @@
       <details class="admin" id="adminPanel" hidden open>
         <summary>Správce streamu</summary>
         <div class="switches">
+          <label class="switch"><input type="checkbox" id="adminMyMic"> Mluvit do streamu (tento telefon)</label>
           <label class="switch"><input type="checkbox" id="adminMedia" checked> Zvuk videa</label>
-          <label class="switch"><input type="checkbox" id="adminMic"> Mikrofon telefonu</label>
+          <label class="switch"><input type="checkbox" id="adminMic"> Mikrofon vysílacího telefonu</label>
         </div>
+        <p class="note" id="myMicNote" hidden></p>
         <p class="note" id="adminMine"></p>
         <p class="note" id="adminStatus"></p>
         <p class="note" id="adminStats"></p>
