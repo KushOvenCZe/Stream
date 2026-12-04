@@ -16,6 +16,10 @@ window.STREAM_CONFIG = {
   // Vysoký strop = plná kvalita, když to linka dovolí. Obraz se nikdy
   // nezmenšuje – na slabé lince radši klesnou snímky než ostrost.
   MAX_BITRATE_KBPS: 8000,
+  // Minimum, pod které kvalita nespadne (obraz se nerozmazává). Když ho linka
+  // nezvládne, obraz se radši chvíli zadrhne. 0 = bez minima.
+  MIN_BITRATE_KBPS: 2500,
+  START_BITRATE_KBPS: 4000,
 
   // Kolik snímků za sekundu posílá aplikace z obrazovky mobilu (strop 60 –
   // displej umí 120 Hz, ale tolik by enkodér telefonu nezvládl).

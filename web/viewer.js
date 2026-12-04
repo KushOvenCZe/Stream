@@ -165,7 +165,7 @@
       if (my !== session) { c.close(); return; }
       if (call && call !== c) { try { call.close(); } catch (_) {} }
       call = c;
-      c.answer(undefined, { sdpTransform: S.preferH264 });
+      c.answer(undefined, { sdpTransform: (sdp) => S.tuneBitrate(S.preferH264(sdp)) });
       c.on("stream", (stream) => {
         if (my !== session || call !== c) return;
         video.srcObject = stream;

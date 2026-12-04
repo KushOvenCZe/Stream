@@ -53,7 +53,7 @@ class CaptureService : Service() {
         const val CHANNEL_STREAM = "stream"
         const val CHANNEL_CHAT = "chat"
         private const val NOTIF_ID = 1
-        private const val MAX_LONG_SIDE = 1280
+        private const val TARGET_SHORT_SIDE = 720
         private const val JPEG_QUALITY = 55
         private const val TAG = "CaptureService"
 
@@ -206,7 +206,8 @@ class CaptureService : Service() {
         dm.getDisplay(Display.DEFAULT_DISPLAY).getRealMetrics(metrics)
         val w = metrics.widthPixels
         val h = metrics.heightPixels
-        val scale = min(1f, MAX_LONG_SIDE.toFloat() / max(w, h))
+        // Pevných 720p: kratší strana 720 px (např. 1080×2400 → 720×1600).
+        val scale = min(1f, TARGET_SHORT_SIDE.toFloat() / min(w, h))
         // Násobky 16 – hardwarové enkodéry je mají nejradši.
         val tw = ((w * scale).toInt() / 16) * 16
         val th = ((h * scale).toInt() / 16) * 16
@@ -267,25 +268,16 @@ class CaptureService : Service() {
 
     private var encoderMime = MediaFormat.MIMETYPE_VIDEO_AVC
 
-    // Hardwarový enkodér pro daný formát (softwarové Google enkodéry jsou na 60 fps pomalé).
-    private fun hardwareEncoderName(mime: String): String? {
-        val list = android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS)
-        for (info in list.codecInfos) {
-            if (!info.isEncoder) continue
-            if (info.supportedTypes.none { it.equals(mime, ignoreCase = true) }) continue
-            val name = info.name.lowercase()
-            val hw = if (Build.VERSION.SDK_INT >= 29) info.isHardwareAccelerated
-                     else !(name.startsWith("omx.google") || name.startsWith("c2.android"))
-            if (hw) return info.name
-        }
-        return null
-    }
+    private fun hardwareEncoderName(mime: String) = Codecs.hardwareEncoder(mime)
+    private fun anyEncoderName(mime: String) = Codecs.anyEncoder(mime)
 
     // VP8 je preferovaný: stránka ve WebView ho umí dekódovat softwarově, takže
     // funguje i na pozadí (hardwarový dekodér H.264 Android na pozadí odebírá).
     private fun startEncoder(w: Int, h: Int): Surface {
         if (FrameBus.mode == "vp8") {
+            // Hardwarový VP8, a když ho telefon nemá, softwarový (jen pro pozadí).
             val vp8 = hardwareEncoderName(MediaFormat.MIMETYPE_VIDEO_VP8)
+                ?: anyEncoderName(MediaFormat.MIMETYPE_VIDEO_VP8)
             if (vp8 != null) {
                 try {
                     return startEncoderMime(w, h, MediaFormat.MIMETYPE_VIDEO_VP8, vp8)

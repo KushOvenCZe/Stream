@@ -201,6 +201,36 @@
     return lines.join("\r\n");
   }
 
+  // Pevné meze datového toku pro video (Chrome je bere z SDP): nedovolí
+  // enkodéru spadnout pod minimum → obraz se nerozmazává.
+  function tuneBitrate(sdp) {
+    const min = C.MIN_BITRATE_KBPS, max = C.MAX_BITRATE_KBPS, start = C.START_BITRATE_KBPS;
+    if (!min) return sdp;
+    const lines = sdp.split("\r\n");
+    const mIdx = lines.findIndex((l) => l.startsWith("m=video"));
+    if (mIdx < 0) return sdp;
+    let end = lines.findIndex((l, i) => i > mIdx && l.startsWith("m="));
+    if (end < 0) end = lines.length;
+    const video = [];
+    for (let i = mIdx; i < end; i++) {
+      const m = lines[i].match(/^a=rtpmap:(\d+) (H264|VP8|VP9|AV1)\/90000/i);
+      if (m) video.push(m[1]);
+    }
+    const params = "x-google-min-bitrate=" + min + ";x-google-start-bitrate=" + start + ";x-google-max-bitrate=" + max;
+    for (let i = mIdx; i < end; i++) {
+      const m = lines[i].match(/^a=fmtp:(\d+) (.*)$/);
+      if (m && video.includes(m[1]) && !/x-google-min-bitrate/.test(m[2])) lines[i] += ";" + params;
+    }
+    // Kodeky bez řádku fmtp (VP8) dostanou nový.
+    for (const pt of video) {
+      if (!lines.some((l, i) => i > mIdx && i < end && l.startsWith("a=fmtp:" + pt + " "))) {
+        const at = lines.findIndex((l, i) => i > mIdx && i < end && l.startsWith("a=rtpmap:" + pt + " "));
+        if (at > 0) { lines.splice(at + 1, 0, "a=fmtp:" + pt + " " + params); end++; }
+      }
+    }
+    return lines.join("\r\n");
+  }
+
   // Statistiky odesílaného videa (pro streamera): fps, kodek, HW/SW, co brzdí.
   async function outboundStats(pc) {
     if (!pc || !pc.getStats) return null;
@@ -265,5 +295,5 @@
     };
   }
 
-  window.StreamCommon = { makeInboundMeter, ticker, preferH264, outboundStats, avcCodecString, setupStickers, turnCount, routeOf, peerOptions, loadIceServers, hostPeerId, randomRoom, clean, renderMessage, renderSeats };
+  window.StreamCommon = { tuneBitrate, makeInboundMeter, ticker, preferH264, outboundStats, avcCodecString, setupStickers, turnCount, routeOf, peerOptions, loadIceServers, hostPeerId, randomRoom, clean, renderMessage, renderSeats };
 })();

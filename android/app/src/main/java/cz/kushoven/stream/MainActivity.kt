@@ -184,7 +184,13 @@ class MainActivity : ComponentActivity(), FrameBus.Listener {
         fun start(fps: Int, withAudio: Boolean, mode: String) {
             FrameBus.fps = fps.coerceIn(5, 60)
             FrameBus.withAudio = withAudio
-            FrameBus.mode = when (mode) { "jpeg" -> "jpeg"; "vp8" -> "vp8"; else -> "h264" }
+            // "auto": hardwarový VP8, když ho telefon má (funguje i na pozadí), jinak hardwarový H.264.
+            FrameBus.mode = when (mode) {
+                "jpeg" -> "jpeg"
+                "vp8" -> "vp8"
+                "auto" -> if (Codecs.hasHardwareVp8()) "vp8" else "h264"
+                else -> "h264"
+            }
             runOnUiThread {
                 if (FrameBus.capturing) {
                     onCaptureStarted()

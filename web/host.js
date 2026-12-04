@@ -280,7 +280,7 @@
     if (v.lastCallAt && now - v.lastCallAt < 3000) return; // ne moc často
     v.lastCallAt = now;
     if (v.call) { try { v.call.close(); } catch (_) {} }
-    const call = peer.call(v.peerId, stream, { sdpTransform: S.preferH264 });
+    const call = peer.call(v.peerId, stream, { sdpTransform: (sdp) => S.tuneBitrate(S.preferH264(sdp)) });
     v.call = call;
     v.stats = null;
     setTimeout(() => limitBitrate(call), 800);
@@ -555,6 +555,7 @@
       // H.264 opakovaně selhává (typicky na pozadí) → požádej telefon o VP8.
       if (codecKind === "h264" && vp8Ok && failures.length >= 2 && ws.readyState === 1) {
         failures = [];
+        vp8Fallback = true;
         ws.send("v");
       }
     }
@@ -565,7 +566,15 @@
       const now = performance.now();
       if (now - lastChunkAt < 1000 && decoder && now - lastOutAt > 1500) failure();
     });
-    const onVisible = () => {};
+    // Zpátky v aplikaci a jede nouzový softwarový VP8 → přepni zpátky na rychlý H.264.
+    let vp8Fallback = false;
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && vp8Fallback && codecKind === "vp8" && ws.readyState === 1) {
+        vp8Fallback = false;
+        ws.send("h");
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
 
     function handleConfig(buf) {
       // Nový enkodér (start, otočení, změna kodeku) → nový dekodér od klíčového snímku.
@@ -637,8 +646,8 @@
       } catch (_) {}
       try {
         const sup = await VideoDecoder.isConfigSupported({ codec: "avc1.42e01f" });
-        if (vp8Ok) mode = "vp8"; else if (sup.supported) mode = "h264";
-      } catch (_) { if (vp8Ok) mode = "vp8"; }
+        if (vp8Ok) mode = "auto"; else if (sup.supported) mode = "h264";
+      } catch (_) { if (vp8Ok) mode = "auto"; }
     }
     videoMode = mode;
     native.start(C.APP_FPS, !!audioTrack, mode);
