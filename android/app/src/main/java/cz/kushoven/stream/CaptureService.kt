@@ -151,6 +151,7 @@ class CaptureService : Service() {
                 p.registerCallback(projectionCallback, handler)
                 setupDisplay()
                 FrameBus.keyFrameRequester = { requestKeyFrame() }
+                FrameBus.modeSwitcher = { m -> switchMode(m) }
                 getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, handler)
                 startAudio()
                 running = true
@@ -286,6 +287,7 @@ class CaptureService : Service() {
             }
             override fun onOutputBufferAvailable(c: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
                 try {
+                    if (c !== encoder) return // výstup starého enkodéru (po otočení) zahodit
                     val buf = c.getOutputBuffer(index) ?: return
                     if (info.size > 0) {
                         buf.position(info.offset)
@@ -334,7 +336,37 @@ class CaptureService : Service() {
         codec.start()
         encoder = codec
         encoderSurface = surface
+        codecConfig = null
+        MediaSocket.sendConfig(w, h)
         return surface
+    }
+
+    // Přepnutí režimu za běhu (WebView si o to řekne, když mu nejde dekodér).
+    private fun switchMode(mode: String) {
+        handler.post {
+            val d = display ?: return@post
+            try {
+                if (mode == "jpeg" && encoder != null) {
+                    val r = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
+                    d.surface = r.surface
+                    reader = r
+                    releaseEncoder(encoder, encoderSurface)
+                    encoder = null; encoderSurface = null; codecConfig = null
+                    FrameBus.mode = "jpeg"
+                    nextTick = 0L
+                    handler.removeCallbacks(ticker)
+                    handler.post(ticker)
+                } else if (mode == "h264" && encoder == null) {
+                    val surface = startEncoder(width, height)
+                    d.surface = surface
+                    reader?.close(); reader = null
+                    lastJpeg = null
+                    FrameBus.mode = "h264"
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "mode switch failed", e)
+            }
+        }
     }
 
     fun requestKeyFrame() {
@@ -483,6 +515,7 @@ class CaptureService : Service() {
         encoderSurface = null
         codecConfig = null
         FrameBus.keyFrameRequester = null
+        FrameBus.modeSwitcher = null
         projection?.let {
             try { it.unregisterCallback(projectionCallback) } catch (_: Exception) {}
             try { it.stop() } catch (_: Exception) {}

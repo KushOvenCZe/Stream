@@ -221,6 +221,14 @@ button, input, select { font: inherit; color: inherit; }
 
 button.seat { cursor: pointer; padding: 0; font: inherit; font-weight: 800; }
 
+/* ---------- synchronizace ---------- */
+.sync { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); }
+.sync-label { width: 100%; }
+.sync output { min-width: 150px; text-align: center; color: var(--text); font-variant-numeric: tabular-nums; font-size: 0.9rem; }
+.btn-step { padding: 7px 10px; min-width: 44px; font-variant-numeric: tabular-nums; }
+.sync input[type="range"] { width: 100%; accent-color: var(--gold); margin-top: 4px; }
+.controls .sync { flex: 1 1 100%; }
+
 /* ---------- panel správce (u diváka) ---------- */
 .admin { margin: 10px 10px 0; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--ink); border: 1px solid var(--line); }
 .admin summary { cursor: pointer; font-weight: 600; color: var(--gold); }

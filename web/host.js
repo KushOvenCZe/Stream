@@ -62,6 +62,10 @@
   let stream = null;
   let nativeStop = null;
   let fpsTimer = null;
+  function stopTicker(t) {
+    if (!t) return;
+    try { if (t.terminate) t.terminate(); else clearInterval(t); } catch (_) {}
+  }
   const HEARTBEAT_MS = 2000;
   const DEAD_AFTER_MS = 20000; // tolerantní – telefon na pozadí může chvíli zaváhat
 
@@ -487,13 +491,13 @@
 
     // Počítadlo skutečných snímků za sekundu (zobrazuje se pod tlačítky).
     let frames = 0, audioChunks = 0;
-    clearInterval(fpsTimer);
-    fpsTimer = setInterval(() => {
+    stopTicker(fpsTimer);
+    fpsTimer = S.ticker(1000, () => {
       if (!stream) return;
       const snd = !audioTrack ? "zvuk z mobilu vypnutý" : audioChunks > 0 ? "zvuk z mobilu jede" : "zvuk z mobilu: ticho";
-      status("Vysíláš obrazovku mobilu – " + frames + " snímků/s (" + (videoMode === "h264" ? "HW" : "JPEG") + "), " + snd + ".");
+      status("Vysíláš obrazovku mobilu – " + frames + " snímků/s (" + levelName() + "), " + snd + ".");
       frames = 0; audioChunks = 0;
-    }, 1000);
+    });
 
     const ws = new WebSocket("ws://127.0.0.1:" + native.port() + "/" + native.token());
     ws.binaryType = "arraybuffer";
@@ -515,28 +519,90 @@
       queue.push({ frame, due: now + videoDelayMs });
       while (queue.length && (queue[0].due <= now || queue.length > 120)) output(queue.shift().frame);
     };
+    // ---- Samoopravný dekodér ----
+    // Úroveň 0 = hardwarový dekodér, 1 = softwarový, 2 = záložní JPEG z aplikace.
+    // Android stránce na pozadí hardwarový dekodér někdy sebere – pak se přepne níž
+    // a po návratu do aplikace zase zkusí hardware.
+    let level = 0, swSupported = null, lastChunkAt = 0, lastOutAt = 0, failures = [];
+    let configChanged = true;
+    const levelName = () => (level === 0 ? "HW" : level === 1 ? "SW dekodér" : "JPEG záloha");
+
+    function resetDecoder() {
+      if (decoder && decoder.state !== "closed") { try { decoder.close(); } catch (_) {} }
+      decoder = null; waitKey = true;
+      if (ws.readyState === 1) ws.send("k");
+    }
+
     function newDecoder(codec) {
       if (decoder && decoder.state !== "closed") { try { decoder.close(); } catch (_) {} }
-      decoder = new VideoDecoder({
-        output: writeFrame,
-        error: (e) => {
-          console.warn("decoder", e);
-          decoder = null; waitKey = true;
-          if (ws.readyState === 1) ws.send("k");
-        }
+      const d = new VideoDecoder({
+        output: (f) => { lastOutAt = performance.now(); writeFrame(f); },
+        error: (e) => { console.warn("decoder", e); if (decoder === d) failure(); }
       });
-      decoder.configure({ codec, optimizeForLatency: true });
+      const cfg = { codec, optimizeForLatency: true };
+      if (level === 1) cfg.hardwareAcceleration = "prefer-software";
+      d.configure(cfg);
+      d.__codec = codec;
+      decoder = d;
+      lastOutAt = performance.now();
     }
+
+    async function failure() {
+      const now = performance.now();
+      failures = failures.filter((t) => now - t < 10000);
+      failures.push(now);
+      resetDecoder();
+      if (failures.length < 2 || level >= 2) return;
+      failures = [];
+      if (level === 0) {
+        if (swSupported === null) {
+          try {
+            const s1 = await VideoDecoder.isConfigSupported({ codec: "avc1.42e01f", hardwareAcceleration: "prefer-software" });
+            swSupported = !!s1.supported;
+          } catch (_) { swSupported = false; }
+        }
+        level = swSupported ? 1 : 2;
+      } else {
+        level = 2;
+      }
+      if (level === 2 && ws.readyState === 1) ws.send("j"); // aplikace přepne na JPEG
+      videoMode = level === 2 ? "jpeg" : "h264";
+    }
+
+    // Hlídač: data chodí, ale dekodér nic nevydává → oprava.
+    const decoderWatch = S.ticker(500, () => {
+      if (!stream || level >= 2) return;
+      const now = performance.now();
+      if (now - lastChunkAt < 1000 && decoder && now - lastOutAt > 1500) failure();
+    });
+
+    // Zpátky do aplikace → zkus znovu hardware.
+    const onVisible = () => {
+      if (document.visibilityState !== "visible" || level === 0 || !stream) return;
+      level = 0; failures = []; videoMode = "h264";
+      if (ws.readyState === 1) ws.send("h");
+      resetDecoder();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+
+    function handleConfig(buf) {
+      // Nový enkodér (start nebo otočení telefonu) → nový dekodér od klíčového snímku.
+      configChanged = true;
+      resetDecoder();
+    }
+
     function handleH264(buf) {
+      if (level >= 2) return;
+      lastChunkAt = performance.now();
       const view = new DataView(buf);
       const key = view.getUint8(1) === 1;
       const ts = Number(view.getBigInt64(2));
       const data = new Uint8Array(buf, 10);
       if (key) {
         const codec = S.avcCodecString(data);
-        if (!decoder || decoder.state === "closed" || decoder.__codec !== codec) {
+        if (configChanged || !decoder || decoder.state === "closed" || decoder.__codec !== codec) {
           newDecoder(codec);
-          decoder.__codec = codec;
+          configChanged = false;
         }
         waitKey = false;
       }
@@ -554,9 +620,10 @@
         return;
       }
       if (type === 3) {
-        try { handleH264(ev.data); } catch (e) { console.warn("h264", e); waitKey = true; }
+        try { handleH264(ev.data); } catch (e) { console.warn("h264", e); failure(); }
         return;
       }
+      if (type === 4) { handleConfig(ev.data); return; }
       try {
         const bmp = await createImageBitmap(new Blob([new Uint8Array(ev.data, 1)], { type: "image/jpeg" }));
         if (typeof VideoFrame === "function") {
@@ -595,6 +662,8 @@
     }
     nativeStop = () => {
       native.stop(); ws.close();
+      try { decoderWatch.terminate ? decoderWatch.terminate() : clearInterval(decoderWatch); } catch (_) {}
+      document.removeEventListener("visibilitychange", onVisible);
       if (decoder && decoder.state !== "closed") decoder.close();
       while (queue.length) { try { queue.shift().frame.close(); } catch (_) {} }
     };
@@ -630,7 +699,7 @@
   }
   function setSync(v) {
     if (!Number.isFinite(v)) return;
-    v = Math.max(-800, Math.min(800, Math.round(v / 20) * 20));
+    v = Math.max(-800, Math.min(800, Math.round(v / 2) * 2));
     localStorage.setItem("syncMs", String(v));
     $("audioDelay").value = v;
     $("audioDelayVal").textContent = syncLabel(v);
@@ -639,6 +708,8 @@
   }
   let videoDelayMs = 0;
   $("audioDelay").addEventListener("input", () => setSync(Number($("audioDelay").value)));
+  document.querySelectorAll(".controls .btn-step").forEach((b) =>
+    b.addEventListener("click", () => setSync(syncMs() + Number(b.dataset.step))));
   setSync(syncMs());
 
   async function getVideoTrack(source) {
@@ -679,7 +750,7 @@
     } catch (e) {
       console.warn(e);
       stream = null;
-      clearInterval(fpsTimer);
+      stopTicker(fpsTimer);
       status(e && e.message === "denied" ? "Snímání obrazovky bylo zamítnuto." : "Zdroj se nepodařilo spustit: " + (e.message || e));
     } finally {
       goLive.disabled = false;
@@ -695,7 +766,7 @@
     if (mixCtx) { mixCtx.close().catch(() => {}); mixCtx = null; delayNode = null; }
     blocked.clear(); // po konci vysílání se vyhození můžou zase vrátit
     if (nativeStop) { nativeStop(); nativeStop = null; }
-    clearInterval(fpsTimer);
+    stopTicker(fpsTimer);
     for (const v of viewers.values()) { if (v.call) { try { v.call.close(); } catch (_) {} v.call = null; } v.stats = null; }
     renderViewerStats();
     preview.srcObject = null;

@@ -401,13 +401,17 @@
     if (kickVid) safeSend({ t: "kick", vid: kickVid });
   });
   let syncTimer = null;
-  $("adminSync").addEventListener("input", () => {
+  function adminSetSync(v) {
+    v = Math.max(-800, Math.min(800, Math.round(v / 2) * 2));
     syncTouchedAt = Date.now();
-    const v = Number($("adminSync").value);
+    $("adminSync").value = v;
     $("adminSyncVal").textContent = syncLabel(v);
     clearTimeout(syncTimer);
     syncTimer = setTimeout(() => safeSend({ t: "sync", ms: v }), 150);
-  });
+  }
+  $("adminSync").addEventListener("input", () => adminSetSync(Number($("adminSync").value)));
+  document.querySelectorAll("#adminPanel .btn-step").forEach((b) =>
+    b.addEventListener("click", () => adminSetSync(Number($("adminSync").value) + Number(b.dataset.step))));
 
   // ---------- chat ----------
   S.setupStickers($("stickerBtn"), $("stickerPanel"), (file) => safeSend({ t: "chat", sticker: file }));

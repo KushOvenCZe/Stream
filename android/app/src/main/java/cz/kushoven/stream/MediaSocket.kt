@@ -18,6 +18,7 @@ object MediaSocket {
     const val TYPE_VIDEO: Byte = 1
     const val TYPE_AUDIO: Byte = 2
     const val TYPE_H264: Byte = 3
+    const val TYPE_CONFIG: Byte = 4
 
     val token: String = ByteArray(12).also { SecureRandom().nextBytes(it) }
         .joinToString("") { "%02x".format(it) }
@@ -87,6 +88,15 @@ object MediaSocket {
         }
     }
 
+    /** Nový enkodér (start/otočení): [4][šířka 2 B][výška 2 B]. */
+    @Volatile private var lastConfig: ByteArray? = null
+    fun sendConfig(w: Int, h: Int) {
+        val msg = ByteBuffer.allocate(5).put(TYPE_CONFIG).putShort(w.toShort()).putShort(h.toShort()).array()
+        lastConfig = msg
+        val c = client ?: return
+        try { if (c.isOpen) c.send(msg) } catch (_: Exception) {}
+    }
+
     fun resetPending() = framePending.set(false)
 
     private fun send(c: WebSocket, type: Byte, data: ByteArray, length: Int) {
@@ -110,6 +120,7 @@ object MediaSocket {
             client?.let { if (it !== conn) it.close() }
             client = conn
             framePending.set(false)
+            lastConfig?.let { try { conn.send(it) } catch (_: Exception) {} }
             FrameBus.keyFrameRequester?.invoke()
         }
 
@@ -120,6 +131,8 @@ object MediaSocket {
         override fun onMessage(conn: WebSocket, message: String) {
             if (message == "f") framePending.set(false)
             if (message == "k") FrameBus.keyFrameRequester?.invoke()
+            if (message == "j") FrameBus.modeSwitcher?.invoke("jpeg")
+            if (message == "h") FrameBus.modeSwitcher?.invoke("h264")
         }
 
         override fun onMessage(conn: WebSocket, message: ByteBuffer) {}

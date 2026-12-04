@@ -24,10 +24,15 @@
     </label>
     <label id="phoneAudioLabel" hidden><input type="checkbox" id="phoneAudio" checked> Zvuk z mobilu</label>
     <label><input type="checkbox" id="mic" checked> Mikrofon</label>
-    <label title="Zvuk napřed → doprava. Obraz napřed → doleva.">Synchronizace
-      <input type="range" id="audioDelay" min="-800" max="800" step="20">
+    <div class="sync" role="group" aria-label="Synchronizace zvuku a obrazu">
+      <span class="sync-label">Synchronizace</span>
+      <button type="button" class="btn btn-step" data-step="-10" aria-label="Posunout o 10 ms doleva">−10</button>
+      <button type="button" class="btn btn-step" data-step="-2" aria-label="Posunout o 2 ms doleva">−2</button>
       <output id="audioDelayVal"></output>
-    </label>
+      <button type="button" class="btn btn-step" data-step="2" aria-label="Posunout o 2 ms doprava">+2</button>
+      <button type="button" class="btn btn-step" data-step="10" aria-label="Posunout o 10 ms doprava">+10</button>
+      <input type="range" id="audioDelay" min="-800" max="800" step="2" aria-label="Hrubé nastavení">
+    </div>
     <button class="btn btn-live" id="goLive" disabled>Spustit stream</button>
     <div class="share">
       <input id="shareLink" readonly aria-label="Odkaz pro diváky">

@@ -18,4 +18,6 @@ object FrameBus {
     @Volatile var mode: String = "h264"
     /** Vyžádá si od enkodéru klíčový snímek (když se připojí vysílač). */
     @Volatile var keyFrameRequester: (() -> Unit)? = null
+    /** Přepne za běhu režim obrazu ("h264" / "jpeg"), když dekodér ve WebView selže. */
+    @Volatile var modeSwitcher: ((String) -> Unit)? = null
 }
