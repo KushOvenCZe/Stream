@@ -24,6 +24,10 @@
     </label>
     <label id="phoneAudioLabel" hidden><input type="checkbox" id="phoneAudio" checked> Zvuk z mobilu</label>
     <label><input type="checkbox" id="mic" checked> Mikrofon</label>
+    <label title="Když je zvuk napřed před obrazem, posuň doprava">Zpoždění zvuku
+      <input type="range" id="audioDelay" min="0" max="800" step="20">
+      <output id="audioDelayVal"></output>
+    </label>
     <button class="btn btn-live" id="goLive" disabled>Spustit stream</button>
     <div class="share">
       <input id="shareLink" readonly aria-label="Odkaz pro diváky">

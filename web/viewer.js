@@ -76,7 +76,7 @@
   let lastVideoAsk = 0;        // kdy jsme naposledy žádali o video
   let restartTimer = null;
   let attempts = 0;
-  const diag = { server: "–", chat: "–", video: "–", route: "" };
+  const diag = { server: "–", chat: "–", video: "–", route: "", codec: "" };
 
   function cleanup() {
     session++;
@@ -165,7 +165,7 @@
       if (my !== session) { c.close(); return; }
       if (call && call !== c) { try { call.close(); } catch (_) {} }
       call = c;
-      c.answer();
+      c.answer(undefined, { sdpTransform: S.preferH264 });
       c.on("stream", (stream) => {
         if (my !== session || call !== c) return;
         video.srcObject = stream;
@@ -233,6 +233,15 @@
     return !!(video.srcObject && Date.now() - lastFrameAt < 5000);
   }
 
+  async function inboundCodec(pc) {
+    try {
+      const st = await pc.getStats();
+      let c = "";
+      st.forEach((r) => { if (r.type === "inbound-rtp" && r.kind === "video" && r.codecId) { const k = st.get(r.codecId); if (k) c = k.mimeType.replace("video/", ""); } });
+      return c;
+    } catch (_) { return ""; }
+  }
+
   // ---------- počítání snímků ----------
   let frames = 0;
   if ("requestVideoFrameCallback" in HTMLVideoElement.prototype) {
@@ -249,7 +258,7 @@
 
   // ---------- hlídač: každou sekundu zkontroluje, že všechno žije ----------
   let tick = 0;
-  setInterval(async () => {
+  S.ticker(1000, async () => {
     tick++;
     const fps = frames; frames = 0;
     if (stopped) return;
@@ -258,7 +267,7 @@
     const connected = conn && conn.open;
 
     // Streamer se 8 s neozval → spojení je mrtvé, i když to prohlížeč nehlásí.
-    if (connected && now - lastHostMsg > 8000) {
+    if (connected && now - lastHostMsg > 15000) {
       restart("Spojení se ztratilo", "Streamer se přestal ozývat. Připojuji znovu…", 500);
       return;
     }
@@ -286,7 +295,8 @@
 
     if (hasVideo()) {
       $("stats").hidden = false;
-      $("stats").textContent = fps + " fps · " + video.videoHeight + "p" + (diag.route ? " · " + diag.route : "");
+      if (tick % 3 === 0 && call) diag.codec = await inboundCodec(call.peerConnection);
+      $("stats").textContent = fps + " fps · " + video.videoHeight + "p" + (diag.codec ? " · " + diag.codec : "") + (diag.route ? " · " + diag.route : "");
       if (tick % 2 === 0) safeSend({ t: "stats", fps, h: video.videoHeight });
     } else {
       $("stats").hidden = true;
@@ -295,12 +305,12 @@
     $("diag").textContent =
       "Server: " + diag.server + " | TURN: " + S.turnCount(iceServers) +
       " | Chat: " + diag.chat + " | Video: " + diag.video + (diag.route ? " | Spojení: " + diag.route : "");
-  }, 1000);
+  });
 
   // Návrat do prohlížeče (telefon uspal kartu) → hned zkontroluj spojení.
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible" || stopped) return;
-    if (!(conn && conn.open) || Date.now() - lastHostMsg > 4000) restart("Připojuji se…", "Obnovuji spojení…", 0);
+    if (!(conn && conn.open) || Date.now() - lastHostMsg > 15000) restart("Připojuji se…", "Obnovuji spojení…", 0);
   });
   window.addEventListener("online", () => { if (!stopped) restart("Připojuji se…", "Internet je zpět, připojuji…", 0); });
 

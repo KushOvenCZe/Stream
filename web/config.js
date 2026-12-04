@@ -16,8 +16,12 @@ window.STREAM_CONFIG = {
   // 3000 = ostrý obraz při 30 snímcích. Míň (např. 1200) šetří data.
   MAX_BITRATE_KBPS: 3000,
 
-  // Kolik snímků za sekundu posílá aplikace z obrazovky mobilu.
-  APP_FPS: 30,
+  // Kolik snímků za sekundu posílá aplikace z obrazovky mobilu (strop 60 –
+  // displej umí 120 Hz, ale tolik by enkodér telefonu nezvládl).
+  APP_FPS: 60,
+
+  // O kolik se zvuk zpozdí, aby seděl s obrazem (ms). Jde měnit i ve vysílači.
+  AUDIO_DELAY_MS: 200,
 
   // Samolepky do chatu (soubory ve složce stickers/). Novou přidáš tak,
   // že nahraješ obrázek do stickers/ a připíšeš ho sem.

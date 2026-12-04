@@ -63,7 +63,7 @@
   let nativeStop = null;
   let fpsTimer = null;
   const HEARTBEAT_MS = 2000;
-  const DEAD_AFTER_MS = 9000;
+  const DEAD_AFTER_MS = 20000; // tolerantní – telefon na pozadí může chvíli zaváhat
 
   function broadcast(msg) {
     for (const v of viewers.values()) safeSend(v.conn, msg);
@@ -82,13 +82,19 @@
 
   // Řádek se stavem diváků pod tlačítky (fps, jak se jim to přehrává).
   function renderViewerStats() {
+    const LIMIT = { cpu: "brzdí procesor", bandwidth: "brzdí internet", other: "brzdí něco jiného" };
     const parts = [...viewers.values()].map((v) => {
       if (!stream) return v.name + ": čeká na stream";
-      if (!v.stats) return v.name + ": načítá…";
-      return v.name + ": " + (v.stats.fps || 0) + " fps" + (v.stats.h ? " (" + v.stats.h + "p)" : "");
+      let t = v.name + ": " + (v.stats ? v.stats.fps + " fps u diváka" : "načítá…");
+      if (v.out) {
+        t += " | odesílám " + v.out.fps + " fps " + v.out.h + "p " + v.out.codec + (v.out.hw ? " " + v.out.hw : "");
+        if (v.out.kbps) t += ", linka " + (v.out.kbps / 1000).toFixed(1) + " Mb/s";
+        if (LIMIT[v.out.limit]) t += " – " + LIMIT[v.out.limit];
+      }
+      return t;
     });
     $("viewerStats").textContent = parts.length
-      ? "Diváci – " + parts.join(", ")
+      ? parts.join("\n")
       : stream ? "Zatím se nikdo nedívá – pošli odkaz." : "";
   }
 
@@ -112,13 +118,21 @@
   const pendingLeave = new Map(); // vid -> časovač ohlášení odchodu
 
   // Kontrola, že diváci pořád žijí (zavřená stránka se nemusí vždycky ohlásit).
-  setInterval(() => {
+  let statTick = 0;
+  S.ticker(HEARTBEAT_MS, async () => {
     const now = Date.now();
     for (const v of [...viewers.values()]) {
-      if (now - v.lastSeen > DEAD_AFTER_MS) dropViewer(v.vid, true);
+      const st = v.conn.peerConnection ? v.conn.peerConnection.connectionState : "";
+      if (now - v.lastSeen > DEAD_AFTER_MS || st === "failed" || st === "closed") dropViewer(v.vid, true);
       else safeSend(v.conn, { t: "ping", live: !!stream });
     }
-  }, HEARTBEAT_MS);
+    // Statistiky odesílání každé 2 s
+    if (stream) {
+      for (const v of viewers.values()) if (v.call) v.out = await S.outboundStats(v.call.peerConnection);
+      renderViewerStats();
+    }
+    statTick++;
+  });
 
   function addMessage(msg, notify) {
     history.push(msg);
@@ -205,8 +219,8 @@
       const p = sender.getParameters();
       if (!p.encodings || !p.encodings.length) p.encodings = [{}];
       p.encodings[0].maxBitrate = C.MAX_BITRATE_KBPS * 1000;
-      p.encodings[0].maxFramerate = 30;
-      p.degradationPreference = "balanced";
+      delete p.encodings[0].maxFramerate; // bez limitu fps
+      p.degradationPreference = "maintain-framerate"; // radši ostrost dolů než fps
       sender.setParameters(p).catch(() => {});
     }
   }
@@ -218,7 +232,7 @@
     if (v.lastCallAt && now - v.lastCallAt < 3000) return; // ne moc často
     v.lastCallAt = now;
     if (v.call) { try { v.call.close(); } catch (_) {} }
-    const call = peer.call(v.peerId, stream);
+    const call = peer.call(v.peerId, stream, { sdpTransform: S.preferH264 });
     v.call = call;
     v.stats = null;
     setTimeout(() => limitBitrate(call), 800);
@@ -282,7 +296,7 @@
         if (!old) {
           // Než řekneme "plno", vyhoď mrtvá spojení.
           const now = Date.now();
-          for (const v of [...viewers.values()]) if (now - v.lastSeen > 5000) dropViewer(v.vid, true);
+          for (const v of [...viewers.values()]) if (now - v.lastSeen > 8000) dropViewer(v.vid, true);
           if (viewers.size >= C.MAX_VIEWERS) {
             safeSend(conn, { t: "full" });
             setTimeout(() => conn.close(), 800);
@@ -504,19 +518,37 @@
 
   // Smíchá víc zvukových stop (zvuk z mobilu + mikrofon) do jedné.
   let mixCtx = null;
+  // Všechen zvuk jde přes zpožďovač, aby seděl s obrazem (obraz má delší cestu).
+  let delayNode = null;
   function mixAudio(tracks) {
-    if (tracks.length < 2) return tracks;
-    mixCtx = new AudioContext({ sampleRate: 48000 });
+    if (!tracks.length) return tracks;
+    mixCtx = new AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
     const dest = mixCtx.createMediaStreamDestination();
-    for (const t of tracks) mixCtx.createMediaStreamSource(new MediaStream([t])).connect(dest);
+    delayNode = mixCtx.createDelay(2);
+    delayNode.delayTime.value = audioDelayMs() / 1000;
+    delayNode.connect(dest);
+    for (const t of tracks) mixCtx.createMediaStreamSource(new MediaStream([t])).connect(delayNode);
     mixCtx.resume().catch(() => {});
     return dest.stream.getAudioTracks();
   }
 
+  function audioDelayMs() {
+    const v = Number(localStorage.getItem("audioDelayMs"));
+    return Number.isFinite(v) && localStorage.getItem("audioDelayMs") !== null ? v : C.AUDIO_DELAY_MS;
+  }
+  $("audioDelay").value = audioDelayMs();
+  $("audioDelayVal").textContent = audioDelayMs() + " ms";
+  $("audioDelay").addEventListener("input", () => {
+    const v = Number($("audioDelay").value);
+    localStorage.setItem("audioDelayMs", String(v));
+    $("audioDelayVal").textContent = v + " ms";
+    if (delayNode) delayNode.delayTime.setTargetAtTime(v / 1000, mixCtx.currentTime, 0.05);
+  });
+
   async function getVideoTrack(source) {
     if (source === "app") return getNativeTracks();
     if (source === "screen") {
-      const s = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30, height: { max: 1080 } }, audio: true });
+      const s = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 60 }, height: { max: 1080 } }, audio: true });
       return s.getTracks();
     }
     const s = await navigator.mediaDevices.getUserMedia({
@@ -564,7 +596,7 @@
       (stream.__sources || []).forEach((t) => t.stop());
     }
     stream = null;
-    if (mixCtx) { mixCtx.close().catch(() => {}); mixCtx = null; }
+    if (mixCtx) { mixCtx.close().catch(() => {}); mixCtx = null; delayNode = null; }
     blocked.clear(); // po konci vysílání se vyhození můžou zase vrátit
     if (nativeStop) { nativeStop(); nativeStop = null; }
     clearInterval(fpsTimer);

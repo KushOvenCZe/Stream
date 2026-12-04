@@ -161,5 +161,66 @@
     return "avc1.42e01f";
   }
 
-  window.StreamCommon = { avcCodecString, setupStickers, turnCount, routeOf, peerOptions, loadIceServers, hostPeerId, randomRoom, clean, renderMessage, renderSeats };
+  // Časovač, který Android nezpomalí, když je aplikace/karta na pozadí
+  // (časovače ve Web Workeru se neškrtí jako na hlavní stránce).
+  function ticker(ms, fn) {
+    try {
+      const src = "setInterval(() => postMessage(0), " + ms + ");";
+      const w = new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
+      w.onmessage = fn;
+      return w;
+    } catch (_) {
+      return setInterval(fn, ms);
+    }
+  }
+
+  // Přeuspořádá kodeky v SDP tak, aby video šlo v H.264 – telefon ho kóduje
+  // hardwarově (VP8 by kódoval procesor a nestíhal).
+  function preferH264(sdp) {
+    const lines = sdp.split("\r\n");
+    const mIdx = lines.findIndex((l) => l.startsWith("m=video"));
+    if (mIdx < 0) return sdp;
+    let end = lines.findIndex((l, i) => i > mIdx && l.startsWith("m="));
+    if (end < 0) end = lines.length;
+    const h264 = [], h264Best = [];
+    for (let i = mIdx; i < end; i++) {
+      const m = lines[i].match(/^a=rtpmap:(\d+) H264\/90000/i);
+      if (m) h264.push(m[1]);
+    }
+    if (!h264.length) return sdp;
+    for (let i = mIdx; i < end; i++) {
+      const m = lines[i].match(/^a=fmtp:(\d+) (.*)$/);
+      if (m && h264.includes(m[1]) && /packetization-mode=1/.test(m[2])) h264Best.push(m[1]);
+    }
+    const first = [...h264Best, ...h264.filter((p) => !h264Best.includes(p))];
+    const parts = lines[mIdx].split(" ");
+    const pts = parts.slice(3);
+    lines[mIdx] = [...parts.slice(0, 3), ...first, ...pts.filter((p) => !first.includes(p))].join(" ");
+    return lines.join("\r\n");
+  }
+
+  // Statistiky odesílaného videa (pro streamera): fps, kodek, HW/SW, co brzdí.
+  async function outboundStats(pc) {
+    if (!pc || !pc.getStats) return null;
+    try {
+      const stats = await pc.getStats();
+      let out = null, codec = null, pair = null;
+      stats.forEach((r) => {
+        if (r.type === "outbound-rtp" && r.kind === "video") out = r;
+        if (r.type === "transport" && r.selectedCandidatePairId) pair = stats.get(r.selectedCandidatePairId);
+      });
+      if (!out) return null;
+      if (out.codecId) codec = stats.get(out.codecId);
+      return {
+        fps: Math.round(out.framesPerSecond || 0),
+        h: out.frameHeight || 0,
+        codec: codec ? codec.mimeType.replace("video/", "") : "?",
+        hw: out.powerEfficientEncoder === true ? "HW" : out.powerEfficientEncoder === false ? "SW" : "",
+        limit: out.qualityLimitationReason || "none",
+        kbps: pair && pair.availableOutgoingBitrate ? Math.round(pair.availableOutgoingBitrate / 1000) : 0
+      };
+    } catch (_) { return null; }
+  }
+
+  window.StreamCommon = { ticker, preferH264, outboundStats, avcCodecString, setupStickers, turnCount, routeOf, peerOptions, loadIceServers, hostPeerId, randomRoom, clean, renderMessage, renderSeats };
 })();
