@@ -73,6 +73,11 @@ jobs:
           fi
           echo "### ✅ TURN: údaje připraveny ($(jq '[.[] | select(.username)] | length' web/turn.json) TURN server)" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Verze souborů (ať telefony nenačítají starou verzi z paměti)
+        run: |
+          V="${GITHUB_SHA::8}-$(date +%s)"
+          sed -i "s/__V__/$V/g" web/*.html
+
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

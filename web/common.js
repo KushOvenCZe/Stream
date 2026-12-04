@@ -288,11 +288,13 @@
         if (prev && cur.t > prev.t) {
           const dt = (cur.t - prev.t) / 1000;
           const got = cur.recv - prev.recv, lost = cur.lost - prev.lost;
-          res.loss = got + lost > 0 ? Math.max(0, Math.round((lost / (got + lost)) * 1000) / 10) : 0;
-          res.droppedPs = Math.round((cur.dropped - prev.dropped) / dt);
-          res.recvFps = Math.round((cur.received - prev.received) / dt);
-          res.kbps = Math.round(((inb.bytesReceived || 0) - (prev.bytes || 0)) * 8 / dt / 1000);
-          res.newFreezes = cur.freezes - prev.freezes;
+          // Po přepojení se čítače vynulují – záporné rozdíly nepočítat.
+          const pos = (x) => Math.max(0, x);
+          res.loss = got + lost > 0 ? Math.max(0, Math.round((pos(lost) / (pos(got) + pos(lost) || 1)) * 1000) / 10) : 0;
+          res.droppedPs = pos(Math.round((cur.dropped - prev.dropped) / dt));
+          res.recvFps = pos(Math.round((cur.received - prev.received) / dt));
+          res.kbps = pos(Math.round(((inb.bytesReceived || 0) - (prev.bytes || 0)) * 8 / dt / 1000));
+          res.newFreezes = pos(cur.freezes - prev.freezes);
         }
         cur.bytes = inb.bytesReceived || 0;
         prev = cur;

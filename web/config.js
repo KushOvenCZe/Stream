@@ -16,10 +16,10 @@ window.STREAM_CONFIG = {
   // Vysoký strop = plná kvalita, když to linka dovolí. Obraz se nikdy
   // nezmenšuje – na slabé lince radši klesnou snímky než ostrost.
   MAX_BITRATE_KBPS: 8000,
-  // Minimum, pod které kvalita nespadne (obraz se nerozmazává). Když ho linka
-  // nezvládne, obraz se radši chvíli zadrhne. 0 = bez minima.
-  MIN_BITRATE_KBPS: 2500,
-  START_BITRATE_KBPS: 4000,
+  // Minimum na jednoho diváka. Vysoké minimum drží ostrost, ale u dvou diváků
+  // na slabší lince ucpe upload (vysoký ping, sekání). 1000 = rozumný kompromis.
+  MIN_BITRATE_KBPS: 1000,
+  START_BITRATE_KBPS: 3000,
 
   // Velikost obrazu z mobilu = délka delší strany v px.
   // 1280 ≈ 720p (lehčí pro telefon i síť), 1920 ≈ 1080p (ostřejší, náročnější).
