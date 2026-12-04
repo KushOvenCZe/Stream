@@ -264,6 +264,27 @@ button.seat { cursor: pointer; padding: 0; font: inherit; font-weight: 800; }
 .admin-sync input { accent-color: var(--gold); flex: 1; min-width: 120px; }
 .admin-sync output { color: var(--text); font-variant-numeric: tabular-nums; font-size: 0.85rem; }
 
+/* ---------- záznamy chatu (vysílač) ---------- */
+.logs-sheet {
+  position: fixed; inset: 0; z-index: 20;
+  display: flex; flex-direction: column;
+  background: var(--ink);
+}
+.logs-sheet .admin-head h2 { flex: 1; color: var(--text); }
+.logs-tools { display: flex; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.logs-list { list-style: none; margin: 0; padding: 8px 14px; overflow-y: auto; flex: 1; display: grid; gap: 8px; align-content: start; }
+.logs-item {
+  width: 100%; text-align: left; display: grid; gap: 3px;
+  padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--surface); cursor: pointer;
+}
+.logs-item strong { font-weight: 600; }
+.logs-item span { color: var(--muted); font-size: 0.88rem; }
+.logs-empty { color: var(--muted); padding: 20px 4px; }
+.logs-messages { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px; }
+.logs-note { padding: 8px 14px 12px; }
+.btn-danger-quiet { background: transparent; border: 1px solid var(--live); color: var(--live); }
+
 /* ---------- vyhodit diváka ---------- */
 .kick-dialog {
   border: 0;

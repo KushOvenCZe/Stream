@@ -38,6 +38,7 @@
       <input id="shareLink" readonly aria-label="Odkaz pro diváky">
       <button class="btn" id="copyLink">Poslat odkaz</button>
     </div>
+    <button type="button" class="btn" id="logsBtn" aria-controls="logsSheet">Záznamy chatu</button>
   </div>
   <p class="note" id="status">Připojuji se k serveru…</p>
   <p class="note" id="viewerStats" aria-live="polite"></p>
@@ -65,6 +66,31 @@
     </aside>
   </main>
 
+  <!-- Záznamy chatu: jen v tomto telefonu -->
+  <section class="logs-sheet" id="logsSheet" hidden aria-label="Záznamy chatu">
+    <div class="admin-head">
+      <button type="button" class="btn" id="logsBack" hidden>Zpět</button>
+      <h2 id="logsTitle">Záznamy chatu</h2>
+      <button type="button" class="btn" id="logsClose">Zavřít</button>
+    </div>
+    <div class="logs-tools" id="logsDetailTools" hidden>
+      <button type="button" class="btn" id="logsShare">Sdílet jako text</button>
+      <button type="button" class="btn btn-danger-quiet" id="logsDelete">Smazat záznam</button>
+    </div>
+    <ul class="logs-list" id="logsList"></ul>
+    <ul class="messages logs-messages" id="logsMessages" hidden></ul>
+    <p class="note logs-note">Záznamy jsou uložené jen v tomto telefonu.</p>
+  </section>
+
+  <dialog class="kick-dialog" id="logsDeleteDialog">
+    <h2>Smazat záznam?</h2>
+    <p id="logsDeleteText"></p>
+    <div class="row">
+      <button class="btn" id="logsDeleteCancel" autofocus>Nechat</button>
+      <button class="btn btn-live" id="logsDeleteConfirm">Smazat</button>
+    </div>
+  </dialog>
+
   <dialog class="kick-dialog" id="kickDialog">
     <h2 id="kickTitle">Vyhodit diváka?</h2>
     <p id="kickText">Odpojí se ze streamu a do konce vysílání se nebude moct vrátit.</p>
@@ -78,6 +104,7 @@
   <script src="vendor/peerjs.min.js?v=__V__"></script>
   <script src="common.js?v=__V__"></script>
   <script src="sfu.js?v=__V__"></script>
+  <script src="logs.js?v=__V__"></script>
   <script src="host.js?v=__V__"></script>
 </body>
 </html>

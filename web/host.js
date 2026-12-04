@@ -171,6 +171,7 @@
   });
 
   function addMessage(msg, notify) {
+    if (window.ChatLogs) ChatLogs.add(msg);
     history.push(msg);
     if (history.length > 40) history.shift();
     S.renderMessage(messages, msg, null, !!msg.host);
@@ -965,6 +966,7 @@
       setLiveUI(true);
       renderViewerStats();
       broadcast({ t: "live", live: true });
+      if (window.ChatLogs) ChatLogs.streamStarted();
       status("Vysíláš.");
       // Nejdřív zkus Cloudflare SFU (jedno odeslání pro všechny), jinak napřímo.
       const viaSfu = await startSfu();
@@ -1000,10 +1002,12 @@
     preview.srcObject = null;
     setLiveUI(false);
     broadcast({ t: "live", live: false });
+    if (window.ChatLogs) ChatLogs.streamStopped();
     status("Stream ukončen.");
   }
 
   goLive.addEventListener("click", () => (stream ? stopLive() : startLive()));
+  if (window.ChatLogs) ChatLogs.setup(native);
 
   // ---------- chat ----------
   S.setupStickers($("stickerBtn"), $("stickerPanel"), (file) => {
