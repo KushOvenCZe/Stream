@@ -54,23 +54,71 @@
   }
 
   // ---------- stav ----------
-  const viewers = new Map(); // peerId -> { conn, call, name }
+  // Diváci podle stálého ID (vid), které si prohlížeč diváka pamatuje.
+  // Když se stejný divák připojí znovu (obnoví stránku), staré spojení se nahradí.
+  const viewers = new Map(); // vid -> { vid, peerId, conn, call, name, lastSeen, stats }
   const history = [];
-  const blocked = new Set(); // jména vyhozených diváků (do konce vysílání)
+  const blocked = new Set(); // vid a jména vyhozených diváků (do konce vysílání)
   let stream = null;
   let nativeStop = null;
   let fpsTimer = null;
+  const HEARTBEAT_MS = 2000;
+  const DEAD_AFTER_MS = 9000;
 
   function broadcast(msg) {
-    for (const v of viewers.values()) if (v.conn.open) v.conn.send(msg);
+    for (const v of viewers.values()) safeSend(v.conn, msg);
+  }
+
+  function safeSend(conn, msg) {
+    try { if (conn && conn.open) conn.send(msg); } catch (_) {}
   }
 
   function updateSeats() {
-    const list = [...viewers.entries()];
-    const names = list.map(([, v]) => v.name);
-    S.renderSeats($("seats"), names, (i) => askKick(list[i][0]));
-    broadcast({ t: "viewers", names });
+    const list = [...viewers.values()];
+    S.renderSeats($("seats"), list.map((v) => v.name), (i) => askKick(list[i].vid));
+    broadcast({ t: "viewers", names: list.map((v) => v.name) });
+    renderViewerStats();
   }
+
+  // Řádek se stavem diváků pod tlačítky (fps, jak se jim to přehrává).
+  function renderViewerStats() {
+    const parts = [...viewers.values()].map((v) => {
+      if (!stream) return v.name + ": čeká na stream";
+      if (!v.stats) return v.name + ": načítá…";
+      return v.name + ": " + (v.stats.fps || 0) + " fps" + (v.stats.h ? " (" + v.stats.h + "p)" : "");
+    });
+    $("viewerStats").textContent = parts.length
+      ? "Diváci – " + parts.join(", ")
+      : stream ? "Zatím se nikdo nedívá – pošli odkaz." : "";
+  }
+
+  // Odebere diváka (odešel, spadlo mu spojení, nebo byl vyhozen).
+  function dropViewer(vid, announce) {
+    const v = viewers.get(vid);
+    if (!v) return;
+    viewers.delete(vid);
+    try { if (v.call) v.call.close(); } catch (_) {}
+    try { v.conn.close(); } catch (_) {}
+    updateSeats();
+    if (announce) {
+      // Ohlas odchod až za chvíli – když se divák hned vrátí (obnovil stránku), nic se nepíše.
+      clearTimeout(pendingLeave.get(vid));
+      pendingLeave.set(vid, setTimeout(() => {
+        pendingLeave.delete(vid);
+        if (!viewers.has(vid)) system(v.name + " odešel/odešla");
+      }, 12000));
+    }
+  }
+  const pendingLeave = new Map(); // vid -> časovač ohlášení odchodu
+
+  // Kontrola, že diváci pořád žijí (zavřená stránka se nemusí vždycky ohlásit).
+  setInterval(() => {
+    const now = Date.now();
+    for (const v of [...viewers.values()]) {
+      if (now - v.lastSeen > DEAD_AFTER_MS) dropViewer(v.vid, true);
+      else safeSend(v.conn, { t: "ping", live: !!stream });
+    }
+  }, HEARTBEAT_MS);
 
   function addMessage(msg, notify) {
     history.push(msg);
@@ -98,10 +146,10 @@
 
   // ---------- vyhození diváka ----------
   let kickTarget = null;
-  function askKick(peerId) {
-    const v = viewers.get(peerId);
+  function askKick(vid) {
+    const v = viewers.get(vid);
     if (!v) return;
-    kickTarget = peerId;
+    kickTarget = vid;
     $("kickTitle").textContent = "Vyhodit ze streamu?";
     $("kickText").textContent = v.name + " se odpojí a do konce vysílání se nebude moct vrátit.";
     $("kickConfirm").textContent = "Vyhodit";
@@ -115,18 +163,19 @@
     const v = viewers.get(id);
     if (!v) return;
     const name = v.name;
-    v.kicked = true;
-    blocked.add(name.toLowerCase());
-    try { v.conn.send({ t: "kicked" }); } catch (_) {}
+    blocked.add("vid:" + id);
+    blocked.add("name:" + name.toLowerCase());
+    safeSend(v.conn, { t: "kicked" });
+    viewers.delete(id);
+    updateSeats();
     setTimeout(() => {
-      if (v.call) v.call.close();
-      v.conn.close();
-      viewers.delete(id);
-      updateSeats();
-    }, 400);
+      try { if (v.call) v.call.close(); } catch (_) {}
+      try { v.conn.close(); } catch (_) {}
+    }, 500);
     system(name + " byl(a) ze streamu vyhozen(a).");
     hostNote("Může se vrátit, až mu/jí to povolíš.", "Povolit návrat", () => {
-      blocked.delete(name.toLowerCase());
+      blocked.delete("vid:" + id);
+      blocked.delete("name:" + name.toLowerCase());
       hostNote(name + " se teď může znovu připojit stejným odkazem.");
     });
     goLive.focus();
@@ -162,12 +211,16 @@
     }
   }
 
-  function callViewer(id) {
-    const v = viewers.get(id);
+  function callViewer(vid) {
+    const v = viewers.get(vid);
     if (!v || !stream) return;
-    if (v.call) v.call.close();
-    const call = peer.call(id, stream);
+    const now = Date.now();
+    if (v.lastCallAt && now - v.lastCallAt < 3000) return; // ne moc často
+    v.lastCallAt = now;
+    if (v.call) { try { v.call.close(); } catch (_) {} }
+    const call = peer.call(v.peerId, stream);
     v.call = call;
+    v.stats = null;
     setTimeout(() => limitBitrate(call), 800);
     call.on("close", () => { if (v.call === call) v.call = null; });
     call.on("error", (e) => console.warn("call error", e));
@@ -194,7 +247,7 @@
     peer.on("error", (err) => {
       if (err.type === "unavailable-id") {
         status("Tenhle stream už je otevřený jinde (jiné okno nebo zařízení). Zavři ho a za chvíli to zkus znovu.");
-        setTimeout(() => { peer.destroy(); startPeer(); }, 8000);
+        setTimeout(() => { peer.destroy(); startPeer(); }, 4000);
       } else if (err.type === "peer-unavailable") {
         // divák zmizel – nevadí
       } else if (["network", "server-error", "socket-error", "socket-closed"].includes(err.type)) {
@@ -206,39 +259,70 @@
     });
 
     peer.on("connection", (conn) => {
-      const who = S.clean(conn.metadata && conn.metadata.name, 24) || "Divák";
+      const meta = conn.metadata || {};
+      const name = S.clean(meta.name, 24) || "Divák";
+      const vid = S.clean(meta.vid, 40) || conn.peer;
+      let accepted = false;
+
       setTimeout(() => {
         if (!conn.open) {
           const st = conn.peerConnection ? conn.peerConnection.iceConnectionState : "?";
-          system(who + " se nemohl(a) připojit (stav sítě: " + st + ").");
+          hostNote(name + " se nemohl(a) připojit (stav sítě: " + st + "). Zkusí to znovu sám.");
           try { conn.close(); } catch (_) {}
         }
       }, 20000);
+
       conn.on("open", () => {
-        if (viewers.size >= C.MAX_VIEWERS) {
-          conn.send({ t: "full" });
+        if (blocked.has("vid:" + vid) || blocked.has("name:" + name.toLowerCase())) {
+          safeSend(conn, { t: "kicked" });
           setTimeout(() => conn.close(), 800);
           return;
         }
-        const name = S.clean(conn.metadata && conn.metadata.name, 24) || "Divák";
-        if (blocked.has(name.toLowerCase())) {
-          conn.send({ t: "kicked" });
-          setTimeout(() => conn.close(), 800);
-          return;
+        const old = viewers.get(vid);
+        if (!old) {
+          // Než řekneme "plno", vyhoď mrtvá spojení.
+          const now = Date.now();
+          for (const v of [...viewers.values()]) if (now - v.lastSeen > 5000) dropViewer(v.vid, true);
+          if (viewers.size >= C.MAX_VIEWERS) {
+            safeSend(conn, { t: "full" });
+            setTimeout(() => conn.close(), 800);
+            return;
+          }
+        } else {
+          // Stejný divák znovu (obnovil stránku) – staré spojení zahodit, místo zůstává.
+          viewers.delete(vid);
+          try { if (old.call) old.call.close(); } catch (_) {}
+          try { old.conn.close(); } catch (_) {}
         }
-        viewers.set(conn.peer, { conn, call: null, name });
-        conn.send({ t: "hello", live: !!stream, history });
+        accepted = true;
+        const v = { vid, peerId: conn.peer, conn, call: null, name, lastSeen: Date.now(), stats: null };
+        viewers.set(vid, v);
+        safeSend(conn, { t: "hello", live: !!stream, history });
         updateSeats();
-        setTimeout(async () => {
-          const route = await S.routeOf(conn.peerConnection);
-          system(name + " se připojil(a)" + (route ? " – spojení " + route : ""));
-        }, 1500);
-        if (stream) callViewer(conn.peer);
+        const returning = old || pendingLeave.has(vid);
+        if (pendingLeave.has(vid)) { clearTimeout(pendingLeave.get(vid)); pendingLeave.delete(vid); }
+        if (!returning) {
+          setTimeout(async () => {
+            const route = await S.routeOf(conn.peerConnection);
+            system(name + " se připojil(a)" + (route ? " – spojení " + route : ""));
+          }, 1500);
+        }
+        if (stream) callViewer(vid);
       });
 
       conn.on("data", (msg) => {
-        const v = viewers.get(conn.peer);
-        if (!v || !msg || msg.t !== "chat") return;
+        const v = viewers.get(vid);
+        if (!v || v.conn !== conn || !msg) return;
+        v.lastSeen = Date.now();
+        if (msg.t === "pong") return;
+        if (msg.t === "bye") { dropViewer(vid, true); return; }
+        if (msg.t === "needVideo") { if (stream) callViewer(vid); return; }
+        if (msg.t === "stats") {
+          v.stats = { fps: Math.round(Number(msg.fps) || 0), h: Math.round(Number(msg.h) || 0) };
+          renderViewerStats();
+          return;
+        }
+        if (msg.t !== "chat") return;
         if (msg.sticker) {
           if (C.STICKERS.includes(msg.sticker)) addMessage({ t: "chat", name: v.name, sticker: msg.sticker, text: "poslal(a) samolepku", ts: Date.now() }, true);
           return;
@@ -248,12 +332,8 @@
       });
 
       conn.on("close", () => {
-        const v = viewers.get(conn.peer);
-        if (!v) return;
-        if (v.call) v.call.close();
-        viewers.delete(conn.peer);
-        updateSeats();
-        if (!v.kicked) system(v.name + " odešel/odešla");
+        const v = viewers.get(vid);
+        if (accepted && v && v.conn === conn) dropViewer(vid, true);
       });
     });
   }
@@ -464,9 +544,10 @@
       preview.srcObject = stream;
       preview.play().catch(() => {});
       setLiveUI(true);
+      renderViewerStats();
       broadcast({ t: "live", live: true });
-      for (const id of viewers.keys()) callViewer(id);
-      status(viewers.size ? "Vysíláš." : "Vysíláš. Zatím se nikdo nedívá – pošli odkaz.");
+      for (const v of viewers.values()) { v.lastCallAt = 0; callViewer(v.vid); }
+      status("Vysíláš.");
     } catch (e) {
       console.warn(e);
       stream = null;
@@ -487,7 +568,8 @@
     blocked.clear(); // po konci vysílání se vyhození můžou zase vrátit
     if (nativeStop) { nativeStop(); nativeStop = null; }
     clearInterval(fpsTimer);
-    for (const v of viewers.values()) if (v.call) { v.call.close(); v.call = null; }
+    for (const v of viewers.values()) { if (v.call) { try { v.call.close(); } catch (_) {} v.call = null; } v.stats = null; }
+    renderViewerStats();
     preview.srcObject = null;
     setLiveUI(false);
     broadcast({ t: "live", live: false });
@@ -510,5 +592,5 @@
   });
 
   // Testovací háček
-  window.__host = { viewers, get stream() { return stream; }, room };
+  window.__host = { viewers, get stream() { return stream; }, room, get peer() { return peer; } };
 })();

@@ -1,4 +1,6 @@
 // Stránka diváka.
+// Princip: jedno "sezení" = jeden PeerJS peer + jedno datové spojení + jeden hovor s videem.
+// Když cokoli z toho přestane fungovat, celé sezení se zahodí a naváže znovu (restart).
 (async function () {
   const C = window.STREAM_CONFIG;
   const S = window.StreamCommon;
@@ -12,20 +14,25 @@
   $("streamerName").textContent = C.STREAMER_NAME;
   S.renderSeats($("seats"), []);
 
+  // ---------- pomocné funkce UI ----------
   function showEmpty(title, text) {
     $("emptyTitle").textContent = title;
     $("emptyText").textContent = text;
     $("empty").hidden = false;
   }
 
-  function setLive(live) {
+  function setPill(live) {
     $("livePill").textContent = live ? "Živě" : "Offline";
     $("livePill").classList.toggle("is-live", live);
-    if (!live) {
-      video.srcObject = null;
-      showEmpty("Stream teď neběží", "Jakmile " + C.STREAMER_NAME + " začne vysílat, obraz se tu objeví sám.");
-    }
   }
+
+  function setChatEnabled(on) {
+    input.disabled = !on;
+    sendBtn.disabled = !on;
+    $("stickerBtn").disabled = !on;
+    if (!on) $("stickerPanel").hidden = true;
+  }
+  setChatEnabled(false);
 
   const room = new URLSearchParams(location.search).get("r");
   if (!room) {
@@ -33,7 +40,7 @@
     return;
   }
 
-  // ---------- jméno ----------
+  // ---------- jméno a stálé ID diváka ----------
   let myName = localStorage.getItem("viewerName") || "";
   if (!myName) {
     $("nameGate").hidden = false;
@@ -49,146 +56,261 @@
       });
     });
   }
+  let vid = localStorage.getItem("viewerId");
+  if (!vid) {
+    vid = S.randomRoom() + S.randomRoom();
+    localStorage.setItem("viewerId", vid);
+  }
 
-  // ---------- připojení ----------
   showEmpty("Připojuji se…", "Načítám nastavení…");
   const iceServers = await S.loadIceServers();
-  const diag = { server: "připojuji", chat: "–", video: "–", route: "" };
-  setInterval(async () => {
-    if (conn && conn.peerConnection) diag.chat = conn.open ? "ok" : conn.peerConnection.iceConnectionState;
-    if (videoCall && videoCall.peerConnection) {
-      diag.video = videoCall.peerConnection.iceConnectionState;
-      diag.route = await S.routeOf(videoCall.peerConnection);
-    } else if (conn && conn.open && !diag.route) {
-      diag.route = await S.routeOf(conn.peerConnection);
-    }
-    $("diag").textContent =
-      "Server: " + diag.server + " | TURN: " + S.turnCount(iceServers) +
-      " | Chat: " + diag.chat + " | Video: " + diag.video + (diag.route ? " | Spojení: " + diag.route : "");
-  }, 1000);
-  let videoCall = null;
   const hostId = S.hostPeerId(room);
-  let peer = null;
-  let conn = null;
-  let retryTimer = null;
-  let full = false;
 
-  function setChatEnabled(on) {
-    input.disabled = !on;
-    sendBtn.disabled = !on;
-    $("stickerBtn").disabled = !on;
-    if (!on) $("stickerPanel").hidden = true;
-  }
-  setChatEnabled(false);
+  // ---------- stav sezení ----------
+  let peer = null, conn = null, call = null;
+  let session = 0;             // číslo aktuálního sezení (staré události ignorujeme)
+  let live = false;            // streamer vysílá
+  let stopped = false;         // vyhozen / plno – už se nepřipojovat
+  let lastHostMsg = 0;         // kdy přišla poslední zpráva od streamera
+  let lastFrameAt = 0;         // kdy přišel poslední snímek videa
+  let lastVideoAsk = 0;        // kdy jsme naposledy žádali o video
+  let restartTimer = null;
+  let attempts = 0;
+  const diag = { server: "–", chat: "–", video: "–", route: "" };
 
-  function scheduleRetry() {
-    if (full) return;
-    clearTimeout(retryTimer);
-    retryTimer = setTimeout(connectToHost, 4000);
-  }
-
-  let failReason = "";
-
-  function connectToHost() {
-    if (!peer || peer.destroyed) return;
-    if (peer.disconnected) { peer.reconnect(); return; }
-    if (conn && conn.open) return;
-    if (conn) { try { conn.close(); } catch (_) {} }
-    showEmpty("Připojuji se…", "Navazuji spojení se streamerem…");
-    conn = peer.connect(hostId, { reliable: true, metadata: { name: myName } });
-    const thisConn = conn;
-    // Když se spojení nenaváže do 20 s, zkusíme to znovu.
-    setTimeout(() => {
-      if (thisConn === conn && !thisConn.open) {
-        failReason = "Spojení se streamerem se nepodařilo navázat. Zkouším znovu…";
-        try { thisConn.close(); } catch (_) {}
-        showEmpty("Nedaří se spojit", failReason);
-        scheduleRetry();
-      }
-    }, 20000);
-
-    conn.on("open", () => {
-      failReason = "";
-      setChatEnabled(true);
-    });
-
-    conn.on("data", (msg) => {
-      if (!msg || typeof msg !== "object") return;
-      if (msg.t === "hello") {
-        messages.innerHTML = "";
-        (msg.history || []).forEach((m) => S.renderMessage(messages, m, myName));
-        setLive(!!msg.live);
-        if (msg.live && !video.srcObject) showEmpty("Načítám obraz…", "Navazuji spojení se streamerem.");
-      } else if (msg.t === "chat") {
-        S.renderMessage(messages, msg, myName);
-      } else if (msg.t === "live") {
-        setLive(!!msg.live);
-      } else if (msg.t === "viewers") {
-        S.renderSeats($("seats"), msg.names || []);
-      } else if (msg.t === "kicked") {
-        full = true; // už se znovu nepřipojovat
-        clearTimeout(retryTimer);
-        video.srcObject = null;
-        $("livePill").textContent = "Offline";
-        $("livePill").classList.remove("is-live");
-        showEmpty("Streamer tě ze streamu odpojil", "Do konce tohoto vysílání se nemůžeš vrátit.");
-        setChatEnabled(false);
-      } else if (msg.t === "full") {
-        full = true;
-        showEmpty("Stream je plný", "Sledovat můžou najednou jen " + C.MAX_VIEWERS + " lidé. Zkus to později.");
-        setChatEnabled(false);
-      }
-    });
-
-    conn.on("close", () => {
-      setChatEnabled(false);
-      if (full || thisConn !== conn || failReason) return;
-      setLive(false);
-      showEmpty("Spojení se ztratilo", "Zkouším se znovu připojit…");
-      scheduleRetry();
-    });
-    conn.on("error", scheduleRetry);
+  function cleanup() {
+    session++;
+    clearTimeout(restartTimer);
+    try { if (call) call.close(); } catch (_) {}
+    try { if (conn) conn.close(); } catch (_) {}
+    try { if (peer) peer.destroy(); } catch (_) {}
+    call = null; conn = null; peer = null;
+    video.srcObject = null;
+    setChatEnabled(false);
   }
 
-  function startPeer() {
-    peer = new Peer(undefined, S.peerOptions(iceServers));
+  // Zahodí sezení a za chvilku naváže nové.
+  function restart(title, text, delay) {
+    if (stopped) return;
+    cleanup();
+    if (title) showEmpty(title, text);
+    attempts++;
+    const wait = delay != null ? delay : Math.min(1000 + attempts * 1000, 5000);
+    restartTimer = setTimeout(start, wait);
+  }
+
+  function stopForGood(title, text) {
+    stopped = true;
+    cleanup();
+    setPill(false);
+    showEmpty(title, text);
+  }
+
+  function start() {
+    if (stopped) return;
+    cleanup();
+    const my = session;
+    diag.server = "připojuji"; diag.chat = "–"; diag.video = "–"; diag.route = "";
     showEmpty("Připojuji se…", "Připojuji se k serveru…");
+
+    peer = new Peer(undefined, S.peerOptions(iceServers));
+
     const serverTimer = setTimeout(() => {
-      if (!peer.open) { diag.server = "nedostupný"; showEmpty("Nejde se spojit se serverem", "Signalizační server neodpovídá. Zkus obnovit stránku."); }
+      if (my === session && !(peer && peer.open)) {
+        diag.server = "neodpovídá";
+        restart("Nejde se spojit se serverem", "Signalizační server neodpovídá. Zkouším znovu…");
+      }
     }, 12000);
-    peer.on("open", () => { clearTimeout(serverTimer); diag.server = "ok"; connectToHost(); });
-    peer.on("disconnected", () => setTimeout(() => peer && !peer.destroyed && peer.reconnect(), 2000));
+
+    peer.on("open", () => {
+      if (my !== session) return;
+      clearTimeout(serverTimer);
+      diag.server = "ok";
+      showEmpty("Připojuji se…", "Navazuji spojení se streamerem…");
+      conn = peer.connect(hostId, { reliable: true, metadata: { name: myName, vid } });
+
+      const connTimer = setTimeout(() => {
+        if (my === session && !(conn && conn.open)) restart("Nedaří se spojit", "Spojení se streamerem se nepodařilo navázat. Zkouším znovu…");
+      }, 20000);
+
+      conn.on("open", () => {
+        if (my !== session) return;
+        clearTimeout(connTimer);
+        attempts = 0;
+        lastHostMsg = Date.now();
+        setChatEnabled(true);
+      });
+      conn.on("data", (msg) => { if (my === session) onHostMessage(msg); });
+      conn.on("close", () => {
+        if (my !== session) return;
+        restart("Spojení se ztratilo", "Zkouším se znovu připojit…");
+      });
+      conn.on("error", () => { if (my === session) restart(); });
+    });
+
     peer.on("error", (err) => {
+      if (my !== session) return;
       if (err.type === "peer-unavailable") {
-        showEmpty("Streamer není online", "Až zapne vysílání, připojím se sám.");
-        setChatEnabled(false);
-        scheduleRetry();
-      } else if (err.type === "network" || err.type === "server-error" || err.type === "socket-error") {
-        showEmpty("Nejde se spojit se serverem", "Zkontroluj internet. Zkouším to znovu…");
-        scheduleRetry();
+        setPill(false);
+        restart("Streamer není online", "Až zapne vysílání, připojím se sám.", 4000);
+      } else if (["network", "server-error", "socket-error", "socket-closed", "disconnected"].includes(err.type)) {
+        restart("Nejde se spojit se serverem", "Zkontroluj internet. Zkouším to znovu…");
       } else {
         console.warn(err);
       }
     });
 
     // Streamer nám "zavolá" s videem.
-    peer.on("call", (call) => {
-      videoCall = call;
-      call.answer();
-      call.on("stream", (stream) => {
+    peer.on("call", (c) => {
+      if (my !== session) { c.close(); return; }
+      if (call && call !== c) { try { call.close(); } catch (_) {} }
+      call = c;
+      c.answer();
+      c.on("stream", (stream) => {
+        if (my !== session || call !== c) return;
         video.srcObject = stream;
-        $("empty").hidden = true;
-        $("livePill").textContent = "Živě";
-        $("livePill").classList.add("is-live");
+        lastFrameAt = Date.now(); // dej mu chvilku na první snímek
         video.play().catch(() => {});
         $("unmute").hidden = !(video.muted && stream.getAudioTracks().length);
       });
+      c.on("close", () => { if (call === c) call = null; });
     });
   }
 
-  startPeer();
+  function onHostMessage(msg) {
+    if (!msg || typeof msg !== "object") return;
+    lastHostMsg = Date.now();
+    switch (msg.t) {
+      case "ping":
+        safeSend({ t: "pong" });
+        if (msg.live !== live) setLive(!!msg.live);
+        break;
+      case "hello":
+        messages.innerHTML = "";
+        (msg.history || []).forEach((m) => S.renderMessage(messages, m, myName));
+        setLive(!!msg.live);
+        break;
+      case "chat":
+        S.renderMessage(messages, msg, myName);
+        break;
+      case "live":
+        setLive(!!msg.live);
+        break;
+      case "viewers":
+        S.renderSeats($("seats"), msg.names || []);
+        break;
+      case "kicked":
+        stopForGood("Streamer tě ze streamu odpojil", "Do konce tohoto vysílání se nemůžeš vrátit.");
+        break;
+      case "full":
+        stopped = true;
+        cleanup();
+        showEmpty("Stream je plný", "Sledovat můžou najednou jen " + C.MAX_VIEWERS + " lidé.");
+        $("retryFull").hidden = false;
+        break;
+    }
+  }
 
-  // ---------- video ----------
+  function setLive(on) {
+    live = on;
+    setPill(on);
+    if (!on) {
+      video.srcObject = null;
+      try { if (call) call.close(); } catch (_) {}
+      call = null;
+      showEmpty("Stream teď neběží", "Jakmile " + C.STREAMER_NAME + " začne vysílat, obraz se tu objeví sám.");
+    } else if (!hasVideo()) {
+      showEmpty("Načítám obraz…", "Navazuji spojení s videem.");
+      lastVideoAsk = Date.now(); // streamer volá sám, chvíli počkej
+    }
+  }
+
+  function safeSend(msg) {
+    try { if (conn && conn.open) conn.send(msg); } catch (_) {}
+  }
+
+  function hasVideo() {
+    return !!(video.srcObject && Date.now() - lastFrameAt < 5000);
+  }
+
+  // ---------- počítání snímků ----------
+  let frames = 0;
+  if ("requestVideoFrameCallback" in HTMLVideoElement.prototype) {
+    const onFrame = () => { frames++; lastFrameAt = Date.now(); video.requestVideoFrameCallback(onFrame); };
+    video.requestVideoFrameCallback(onFrame);
+  } else {
+    let lastTotal = 0;
+    setInterval(() => {
+      const q = video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality().totalVideoFrames : 0;
+      if (q > lastTotal) { frames += q - lastTotal; lastFrameAt = Date.now(); }
+      lastTotal = q;
+    }, 250);
+  }
+
+  // ---------- hlídač: každou sekundu zkontroluje, že všechno žije ----------
+  let tick = 0;
+  setInterval(async () => {
+    tick++;
+    const fps = frames; frames = 0;
+    if (stopped) return;
+
+    const now = Date.now();
+    const connected = conn && conn.open;
+
+    // Streamer se 8 s neozval → spojení je mrtvé, i když to prohlížeč nehlásí.
+    if (connected && now - lastHostMsg > 8000) {
+      restart("Spojení se ztratilo", "Streamer se přestal ozývat. Připojuji znovu…", 500);
+      return;
+    }
+
+    // Video: když stream běží a obraz nechodí, požádej o něj znovu.
+    if (connected && live) {
+      if (hasVideo()) {
+        $("empty").hidden = true;
+      } else if (now - lastVideoAsk > 6000) {
+        lastVideoAsk = now;
+        showEmpty("Načítám obraz…", "Obraz nepřichází, žádám o něj znovu…");
+        safeSend({ t: "needVideo" });
+      }
+    }
+
+    // Ukazatel kvality na videu + hlášení streamerovi
+    if (call && call.peerConnection) {
+      diag.video = call.peerConnection.iceConnectionState;
+      if (tick % 3 === 0) diag.route = await S.routeOf(call.peerConnection);
+    } else {
+      diag.video = "–";
+    }
+    diag.chat = connected ? "ok" : (conn && conn.peerConnection ? conn.peerConnection.iceConnectionState : "–");
+    if (connected && !diag.route && tick % 3 === 0) diag.route = await S.routeOf(conn.peerConnection);
+
+    if (hasVideo()) {
+      $("stats").hidden = false;
+      $("stats").textContent = fps + " fps · " + video.videoHeight + "p" + (diag.route ? " · " + diag.route : "");
+      if (tick % 2 === 0) safeSend({ t: "stats", fps, h: video.videoHeight });
+    } else {
+      $("stats").hidden = true;
+    }
+
+    $("diag").textContent =
+      "Server: " + diag.server + " | TURN: " + S.turnCount(iceServers) +
+      " | Chat: " + diag.chat + " | Video: " + diag.video + (diag.route ? " | Spojení: " + diag.route : "");
+  }, 1000);
+
+  // Návrat do prohlížeče (telefon uspal kartu) → hned zkontroluj spojení.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible" || stopped) return;
+    if (!(conn && conn.open) || Date.now() - lastHostMsg > 4000) restart("Připojuji se…", "Obnovuji spojení…", 0);
+  });
+  window.addEventListener("online", () => { if (!stopped) restart("Připojuji se…", "Internet je zpět, připojuji…", 0); });
+
+  // Zavření / obnovení stránky → rozluč se, ať streamer hned uvolní místo.
+  window.addEventListener("pagehide", () => {
+    safeSend({ t: "bye" });
+    try { if (peer) peer.destroy(); } catch (_) {}
+  });
+
+  // ---------- video ovládání ----------
   video.addEventListener("resize", () => {
     $("screen").classList.toggle("is-portrait", video.videoHeight > video.videoWidth);
   });
@@ -206,16 +328,26 @@
     else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
   });
 
-  // ---------- chat ----------
-  S.setupStickers($("stickerBtn"), $("stickerPanel"), (file) => {
-    if (conn && conn.open) conn.send({ t: "chat", sticker: file });
+  $("retryFull").addEventListener("click", () => {
+    $("retryFull").hidden = true;
+    stopped = false;
+    attempts = 0;
+    start();
   });
+
+  // ---------- chat ----------
+  S.setupStickers($("stickerBtn"), $("stickerPanel"), (file) => safeSend({ t: "chat", sticker: file }));
 
   $("composer").addEventListener("submit", (e) => {
     e.preventDefault();
     const text = S.clean(input.value, 300);
-    if (!text || !conn || !conn.open) return;
-    conn.send({ t: "chat", text });
+    if (!text || !(conn && conn.open)) return;
+    safeSend({ t: "chat", text });
     input.value = "";
   });
+
+  // Háček pro automatické testy.
+  window.__viewer = { get conn() { return conn; }, get session() { return session; } };
+
+  start();
 })();

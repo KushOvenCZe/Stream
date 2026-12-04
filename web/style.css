@@ -123,6 +123,20 @@ button, input, select { font: inherit; color: inherit; }
   gap: 6px;
 }
 
+.stats {
+  position: absolute;
+  left: 10px; top: 10px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(21, 19, 42, 0.7);
+  backdrop-filter: blur(6px);
+  font-size: 0.78rem;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+#retryFull { justify-self: center; margin-top: 12px; }
+
 .diag { margin-top: 10px; font-size: 0.78rem; opacity: 0.8; }
 
 .screen-empty strong { color: var(--text); font-size: 1.35rem; font-weight: 800; }
