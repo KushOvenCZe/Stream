@@ -141,7 +141,10 @@
     }
     // Statistiky odesílání každé 2 s
     if (stream) {
-      for (const v of viewers.values()) if (v.call) v.out = await S.outboundStats(v.call.peerConnection);
+      for (const v of viewers.values()) if (v.call) {
+        v.out = await S.outboundStats(v.call.peerConnection);
+        if (statTick % 5 === 0) limitBitrate(v.call); // pojistka pevné kvality
+      }
       renderViewerStats();
     }
     for (const v of viewers.values()) if (adminVids.has(v.vid)) sendAdminInfo(v);
@@ -268,6 +271,7 @@
       if (!p.encodings || !p.encodings.length) p.encodings = [{}];
       p.encodings[0].maxBitrate = C.MAX_BITRATE_KBPS * 1000;
       delete p.encodings[0].maxFramerate; // bez limitu fps
+      p.encodings[0].scaleResolutionDownBy = 1; // pevné rozlišení, nikdy nezmenšovat
       p.degradationPreference = "maintain-resolution"; // nikdy nezmenšovat obraz
       sender.setParameters(p).catch(() => {});
     }
