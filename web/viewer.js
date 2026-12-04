@@ -56,6 +56,27 @@
       });
     });
   }
+  // PIN (pamatuje se pro tenhle stream)
+  const pinKey = "streamPin:" + room;
+  let myPin = localStorage.getItem(pinKey) || "";
+  function askPin(text) {
+    $("pinText").textContent = text;
+    $("pinGate").hidden = false;
+    $("pinField").value = "";
+    $("pinField").focus();
+  }
+  $("pinForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const p = $("pinField").value.trim();
+    if (!/^\d{4,8}$/.test(p)) { $("pinText").textContent = "PIN má 4 až 8 číslic."; return; }
+    myPin = p;
+    localStorage.setItem(pinKey, p);
+    $("pinGate").hidden = true;
+    stopped = false;
+    attempts = 0;
+    start();
+  });
+
   let vid = localStorage.getItem("viewerId");
   if (!vid) {
     vid = S.randomRoom() + S.randomRoom();
@@ -207,7 +228,7 @@
       clearTimeout(serverTimer);
       diag.server = "ok";
       showEmpty("Připojuji se…", "Navazuji spojení se streamerem…");
-      conn = peer.connect(hostId, { reliable: true, metadata: { name: myName, vid } });
+      conn = peer.connect(hostId, { reliable: true, metadata: { name: myName, vid, pin: myPin } });
 
       const connTimer = setTimeout(() => {
         if (my === session && !(conn && conn.open)) restart("Nedaří se spojit", "Spojení se streamerem se nepodařilo navázat. Zkouším znovu…");
@@ -303,6 +324,20 @@
         break;
       case "adminInfo":
         renderAdmin(msg);
+        break;
+      case "pin":
+        stopped = true;
+        cleanup();
+        setPill(false);
+        showEmpty("Stream je chráněný PINem", "Zadej PIN, který ti dal streamer.");
+        askPin(msg.locked ? "Moc špatných pokusů. Zkus to znovu za " + (msg.wait || 30) + " s."
+          : msg.wrong ? "Špatný PIN. Zkus to znovu." : "Stream je chráněný PINem. Dostaneš ho od streamera.");
+        break;
+      case "pinChanged":
+        if (/^\d{4,8}$/.test(String(msg.pin || ""))) { myPin = String(msg.pin); localStorage.setItem(pinKey, myPin); }
+        break;
+      case "pinResult":
+        $("adminPinNote").textContent = msg.ok ? "PIN změněn. Kdo se dívá, dostal ho automaticky." : "PIN musí mít 4 až 8 číslic.";
         break;
       case "full":
         stopped = true;
@@ -579,6 +614,13 @@
     }
   }
   $("adminMyMic").addEventListener("change", () => setMyMic($("adminMyMic").checked));
+  $("adminPinForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const p = $("adminPin").value.trim();
+    if (!/^\d{4,8}$/.test(p)) { $("adminPinNote").textContent = "PIN musí mít 4 až 8 číslic."; return; }
+    safeSend({ t: "setPin", pin: p });
+    $("adminPin").blur();
+  });
 
   let kickVid = null, syncTouchedAt = 0, audioTouchedAt = 0;
   $("adminMedia").addEventListener("change", () => { audioTouchedAt = Date.now(); safeSend({ t: "audio", media: $("adminMedia").checked }); });
@@ -612,6 +654,7 @@
       }
       ul.append(li);
     }
+    if (info.pin && document.activeElement !== $("adminPin")) $("adminPin").value = info.pin;
     if (info.audio && Date.now() - audioTouchedAt > 3000) {
       $("adminMedia").checked = !!info.audio.media;
       $("adminMic").checked = !!info.audio.mic;

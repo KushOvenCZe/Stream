@@ -33,6 +33,9 @@ window.STREAM_CONFIG = {
   // záporné = zdrží se obraz. Jde měnit ve vysílači i u diváka se správcovskými právy.
   AUDIO_DELAY_MS: 200,
 
+  // Výchozí PIN pro diváky (změnit jde ve vysílači nebo u správce).
+  DEFAULT_PIN: "0000",
+
   // Co musí divák napsat do chatu, aby dostal práva správce.
   ADMIN_PHRASE: "dej mi práva",
 

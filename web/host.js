@@ -237,6 +237,35 @@
     });
   }
 
+  // ---------- PIN pro diváky ----------
+  // Divák se připojí jen se správným PINem. Výchozí 0000, mění se ve vysílači
+  // nebo u správce. Po 5 špatných pokusech za minutu se zadávání na 30 s zamkne.
+  function getPin() {
+    const p = localStorage.getItem("streamPin");
+    return p && /^\d{4,8}$/.test(p) ? p : (C.DEFAULT_PIN || "0000");
+  }
+  const validPin = (p) => /^\d{4,8}$/.test(String(p || ""));
+  let pinFails = [], pinLockUntil = 0;
+  function setPin(p, byName) {
+    if (!validPin(p)) return false;
+    localStorage.setItem("streamPin", p);
+    $("pinInput").value = p;
+    // Kdo se zrovna dívá, dostane nový PIN – nikoho to nevyhodí.
+    broadcast({ t: "pinChanged", pin: p });
+    hostNote("PIN změněn" + (byName ? " (" + byName + ")" : "") + ". Diváci, kteří se teď dívají, ho dostali automaticky.");
+    for (const v of viewers.values()) if (adminVids.has(v.vid)) sendAdminInfo(v);
+    return true;
+  }
+  $("pinInput").value = getPin();
+  $("pinSave").addEventListener("click", () => {
+    const p = $("pinInput").value.trim();
+    if (!setPin(p, null)) {
+      $("pinInput").setAttribute("aria-invalid", "true");
+      hostNote("PIN musí mít 4 až 8 číslic.");
+      $("pinInput").focus();
+    } else $("pinInput").removeAttribute("aria-invalid");
+  });
+
   // ---------- práva správce ----------
   // Divák napíše do chatu ADMIN_PHRASE → vidí stav vysílače a může vyhazovat.
   const adminVids = new Set();
@@ -264,7 +293,8 @@
       stats: $("viewerStats").textContent,
       sync: syncMs(),
       audio: { media: audioOn.media, mic: audioOn.mic },
-      viewers: [...viewers.values()].map((x) => ({ vid: x.vid, name: x.name, me: x.vid === v.vid }))
+      viewers: [...viewers.values()].map((x) => ({ vid: x.vid, name: x.name, me: x.vid === v.vid })),
+      pin: getPin()
     });
   }
 
@@ -511,6 +541,22 @@
           setTimeout(() => conn.close(), 800);
           return;
         }
+        // PIN
+        const now = Date.now();
+        if (now < pinLockUntil) {
+          safeSend(conn, { t: "pin", locked: true, wait: Math.ceil((pinLockUntil - now) / 1000) });
+          setTimeout(() => conn.close(), 800);
+          return;
+        }
+        if (String(meta.pin || "") !== getPin()) {
+          if (meta.pin) {
+            pinFails = pinFails.filter((t) => now - t < 60000).concat(now);
+            if (pinFails.length >= 5) { pinLockUntil = now + 30000; pinFails = []; hostNote("Někdo několikrát zadal špatný PIN – zadávání je na 30 s zamčené."); }
+          }
+          safeSend(conn, { t: "pin", wrong: !!meta.pin });
+          setTimeout(() => conn.close(), 800);
+          return;
+        }
         const old = viewers.get(vid);
         if (!old) {
           // Než řekneme "plno", vyhoď mrtvá spojení.
@@ -580,6 +626,11 @@
           if (typeof msg.media === "boolean") setMediaAudio(msg.media);
           if (typeof msg.mic === "boolean") setMic(msg.mic);
           for (const x of viewers.values()) if (adminVids.has(x.vid)) sendAdminInfo(x);
+          return;
+        }
+        if (msg.t === "setPin" && adminVids.has(vid)) {
+          const ok = setPin(String(msg.pin || "").trim(), v.name);
+          safeSend(conn, { t: "pinResult", ok });
           return;
         }
         if (msg.t === "layout" && adminVids.has(vid)) {

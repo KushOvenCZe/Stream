@@ -264,6 +264,20 @@ button.seat { cursor: pointer; padding: 0; font: inherit; font-weight: 800; }
 .admin-sync input { accent-color: var(--gold); flex: 1; min-width: 120px; }
 .admin-sync output { color: var(--text); font-variant-numeric: tabular-nums; font-size: 0.85rem; }
 
+/* ---------- PIN ---------- */
+.pin-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pin-row label { color: var(--muted); }
+.pin-row input {
+  width: 9ch; text-align: center; letter-spacing: 0.25em; font-variant-numeric: tabular-nums;
+  background: var(--ink); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 8px 10px;
+}
+.pin-row input[aria-invalid="true"] { border-color: var(--live); }
+.pin-row .note { padding: 0; width: 100%; }
+.admin-body .pin-row { margin-top: 14px; }
+#pinField { text-align: center; font-size: 1.4rem; letter-spacing: 0.4em; width: 100%; }
+.name-gate form { grid-template-columns: minmax(0, 1fr); }
+.name-gate form > * { min-width: 0; }
+
 /* ---------- záznamy chatu (vysílač) ---------- */
 .logs-sheet {
   position: fixed; inset: 0; z-index: 20;

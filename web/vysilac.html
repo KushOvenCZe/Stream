@@ -39,6 +39,12 @@
       <button class="btn" id="copyLink">Poslat odkaz</button>
     </div>
     <button type="button" class="btn" id="logsBtn" aria-controls="logsSheet">Záznamy chatu</button>
+    <div class="pin-row">
+      <label for="pinInput">PIN pro diváky</label>
+      <input id="pinInput" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" aria-describedby="pinHint">
+      <button type="button" class="btn" id="pinSave">Uložit PIN</button>
+      <span class="note" id="pinHint">4–8 číslic</span>
+    </div>
   </div>
   <p class="note" id="status">Připojuji se k serveru…</p>
   <p class="note" id="viewerStats" aria-live="polite"></p>

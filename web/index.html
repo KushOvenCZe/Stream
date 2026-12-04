@@ -63,6 +63,12 @@
         <p class="note" id="adminStatus"></p>
         <p class="note" id="adminStats"></p>
         <ul class="admin-viewers" id="adminViewers"></ul>
+        <form class="pin-row" id="adminPinForm">
+          <label for="adminPin">PIN streamu</label>
+          <input id="adminPin" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" aria-describedby="adminPinNote">
+          <button class="btn">Změnit PIN</button>
+          <span class="note" id="adminPinNote">4–8 číslic. Kdo se dívá, dostane nový PIN sám.</span>
+        </form>
         <div class="sync" role="group" aria-label="Synchronizace zvuku a obrazu">
           <span class="sync-label">Synchronizace</span>
           <button type="button" class="btn btn-step" data-step="-10" aria-label="Posunout o 10 ms doleva">−10</button>
@@ -83,6 +89,15 @@
       <p>Jméno uvidí streamer a druhý divák v chatu.</p>
       <input id="nameInput" maxlength="24" required autocomplete="nickname" placeholder="Tvoje jméno">
       <button class="btn btn-gold">Sledovat stream</button>
+    </form>
+  </div>
+
+  <div class="name-gate" id="pinGate" hidden>
+    <form id="pinForm">
+      <h2>Zadej PIN</h2>
+      <p id="pinText">Stream je chráněný PINem. Dostaneš ho od streamera.</p>
+      <input id="pinField" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" required placeholder="PIN" aria-describedby="pinText">
+      <button class="btn btn-gold">Pokračovat</button>
     </form>
   </div>
 
