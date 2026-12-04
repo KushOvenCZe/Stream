@@ -13,15 +13,20 @@ window.STREAM_CONFIG = {
   VIEWER_URL: "https://kushovencze.github.io/Stream/",
 
   // Maximální datový tok videa na jednoho diváka (kb/s).
-  // 3000 = ostrý obraz při 30 snímcích. Míň (např. 1200) šetří data.
-  MAX_BITRATE_KBPS: 3000,
+  // Vysoký strop = plná kvalita, když to linka dovolí. Obraz se nikdy
+  // nezmenšuje – na slabé lince radši klesnou snímky než ostrost.
+  MAX_BITRATE_KBPS: 8000,
 
   // Kolik snímků za sekundu posílá aplikace z obrazovky mobilu (strop 60 –
   // displej umí 120 Hz, ale tolik by enkodér telefonu nezvládl).
   APP_FPS: 60,
 
-  // O kolik se zvuk zpozdí, aby seděl s obrazem (ms). Jde měnit i ve vysílači.
+  // Synchronizace zvuku a obrazu (ms). Kladné = zvuk se zdrží,
+  // záporné = zdrží se obraz. Jde měnit ve vysílači i u diváka se správcovskými právy.
   AUDIO_DELAY_MS: 200,
+
+  // Co musí divák napsat do chatu, aby dostal práva správce.
+  ADMIN_PHRASE: "dej mi práva",
 
   // Samolepky do chatu (soubory ve složce stickers/). Novou přidáš tak,
   // že nahraješ obrázek do stickers/ a připíšeš ho sem.

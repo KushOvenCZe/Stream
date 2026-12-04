@@ -34,6 +34,16 @@
     </section>
 
     <aside class="chat" aria-label="Chat">
+      <details class="admin" id="adminPanel" hidden open>
+        <summary>Správce streamu</summary>
+        <p class="note" id="adminStatus"></p>
+        <p class="note" id="adminStats"></p>
+        <ul class="admin-viewers" id="adminViewers"></ul>
+        <label class="admin-sync" title="Zvuk napřed → doprava. Obraz napřed → doleva.">Synchronizace
+          <input type="range" id="adminSync" min="-800" max="800" step="20">
+          <output id="adminSyncVal"></output>
+        </label>
+      </details>
       <h2>Chat</h2>
       <ul class="messages" id="messages" aria-live="polite"></ul>
       <div class="sticker-panel" id="stickerPanel" hidden aria-label="Samolepky"></div>
@@ -53,6 +63,15 @@
       <button class="btn btn-gold">Sledovat stream</button>
     </form>
   </div>
+
+  <dialog class="kick-dialog" id="kickDialog">
+    <h2>Vyhodit ze streamu?</h2>
+    <p id="kickText"></p>
+    <div class="row">
+      <button class="btn" id="kickCancel" autofocus>Nechat</button>
+      <button class="btn btn-live" id="kickConfirm">Vyhodit</button>
+    </div>
+  </dialog>
 
   <script src="config.js"></script>
   <script src="vendor/peerjs.min.js"></script>

@@ -140,6 +140,7 @@
       for (const v of viewers.values()) if (v.call) v.out = await S.outboundStats(v.call.peerConnection);
       renderViewerStats();
     }
+    for (const v of viewers.values()) if (adminVids.has(v.vid)) sendAdminInfo(v);
     statTick++;
   });
 
@@ -182,12 +183,18 @@
   $("kickCancel").addEventListener("click", () => $("kickDialog").close());
   $("kickConfirm").addEventListener("click", () => {
     $("kickDialog").close();
-    const id = kickTarget;
+    kickViewer(kickTarget, null);
+    goLive.focus();
+  });
+
+  // Vyhodí diváka. byName = kdo to udělal (správce), null = streamer.
+  function kickViewer(id, byName) {
     const v = viewers.get(id);
     if (!v) return;
     const name = v.name;
     blocked.add("vid:" + id);
     blocked.add("name:" + name.toLowerCase());
+    adminVids.delete(id);
     safeSend(v.conn, { t: "kicked" });
     viewers.delete(id);
     updateSeats();
@@ -195,14 +202,42 @@
       try { if (v.call) v.call.close(); } catch (_) {}
       try { v.conn.close(); } catch (_) {}
     }, 500);
-    system(name + " byl(a) ze streamu vyhozen(a).");
+    system(name + " byl(a) ze streamu vyhozen(a)" + (byName ? " (vyhodil(a) " + byName + ")" : "") + ".");
     hostNote("Může se vrátit, až mu/jí to povolíš.", "Povolit návrat", () => {
       blocked.delete("vid:" + id);
       blocked.delete("name:" + name.toLowerCase());
       hostNote(name + " se teď může znovu připojit stejným odkazem.");
     });
-    goLive.focus();
-  });
+  }
+
+  // ---------- práva správce ----------
+  // Divák napíše do chatu ADMIN_PHRASE → vidí stav vysílače a může vyhazovat.
+  const adminVids = new Set();
+  function normalize(t) {
+    return String(t || "").toLowerCase().replace(/[!?.,"'„“]/g, "").replace(/\s+/g, " ").trim();
+  }
+  function setAdmin(vid, on, announce) {
+    const v = viewers.get(vid);
+    if (on) adminVids.add(vid); else adminVids.delete(vid);
+    if (!v) return;
+    safeSend(v.conn, { t: "admin", on });
+    if (on) sendAdminInfo(v);
+    if (announce && on) {
+      hostNote(v.name + " má práva správce (vidí stav vysílače a může vyhazovat).", "Odebrat práva", () => {
+        setAdmin(vid, false);
+        hostNote(v.name + " už práva správce nemá.");
+      });
+    }
+  }
+  function sendAdminInfo(v) {
+    safeSend(v.conn, {
+      t: "adminInfo",
+      status: $("status").textContent,
+      stats: $("viewerStats").textContent,
+      sync: syncMs(),
+      viewers: [...viewers.values()].map((x) => ({ vid: x.vid, name: x.name, me: x.vid === v.vid }))
+    });
+  }
 
   function system(text) {
     addMessage({ t: "chat", system: true, text, ts: Date.now() });
@@ -229,7 +264,7 @@
       if (!p.encodings || !p.encodings.length) p.encodings = [{}];
       p.encodings[0].maxBitrate = C.MAX_BITRATE_KBPS * 1000;
       delete p.encodings[0].maxFramerate; // bez limitu fps
-      p.degradationPreference = "maintain-framerate"; // radši ostrost dolů než fps
+      p.degradationPreference = "maintain-resolution"; // nikdy nezmenšovat obraz
       sender.setParameters(p).catch(() => {});
     }
   }
@@ -330,6 +365,7 @@
         viewers.set(vid, v);
         safeSend(conn, { t: "hello", live: !!stream, history });
         updateSeats();
+        if (adminVids.has(vid)) setAdmin(vid, true, false);
         const returning = old || pendingLeave.has(vid);
         if (pendingLeave.has(vid)) { clearTimeout(pendingLeave.get(vid)); pendingLeave.delete(vid); }
         if (!returning) {
@@ -354,7 +390,21 @@
           renderViewerStats();
           return;
         }
+        if (msg.t === "kick" && adminVids.has(vid)) {
+          const target = S.clean(msg.vid, 40);
+          if (target && target !== vid && viewers.has(target)) kickViewer(target, v.name);
+          return;
+        }
+        if (msg.t === "sync" && adminVids.has(vid)) {
+          setSync(Number(msg.ms));
+          return;
+        }
         if (msg.t !== "chat") return;
+        if (!msg.sticker && normalize(msg.text) === normalize(C.ADMIN_PHRASE)) {
+          if (!adminVids.has(vid)) setAdmin(vid, true, true);
+          else setAdmin(vid, true, false);
+          return; // příkaz se do chatu nepíše
+        }
         if (msg.sticker) {
           if (C.STICKERS.includes(msg.sticker)) addMessage({ t: "chat", name: v.name, sticker: msg.sticker, text: "poslal(a) samolepku", ts: Date.now() }, true);
           return;
@@ -453,9 +503,18 @@
     });
     // H.264 z hardwarového enkodéru telefonu → hardwarový dekodér tady.
     let decoder = null, waitKey = true;
-    const writeFrame = useGenerator
+    const output = useGenerator
       ? (frame) => { write.raw(frame); frames++; }
       : (frame) => { write(frame); frame.close(); frames++; };
+    // Fronta pro zdržení obrazu (záporná synchronizace). Bez časovačů – snímky
+    // se pouštějí při příchodu dalších, takže to funguje i na pozadí.
+    const queue = [];
+    const writeFrame = (frame) => {
+      const now = performance.now();
+      if (videoDelayMs <= 0 && !queue.length) { output(frame); return; }
+      queue.push({ frame, due: now + videoDelayMs });
+      while (queue.length && (queue[0].due <= now || queue.length > 120)) output(queue.shift().frame);
+    };
     function newDecoder(codec) {
       if (decoder && decoder.state !== "closed") { try { decoder.close(); } catch (_) {} }
       decoder = new VideoDecoder({
@@ -500,9 +559,13 @@
       }
       try {
         const bmp = await createImageBitmap(new Blob([new Uint8Array(ev.data, 1)], { type: "image/jpeg" }));
-        write(bmp);
+        if (typeof VideoFrame === "function") {
+          writeFrame(new VideoFrame(bmp, { timestamp: Math.round(performance.now() * 1000) }));
+        } else {
+          write(bmp);
+          frames++;
+        }
         bmp.close();
-        frames++;
       } catch (e) {
         console.warn("frame", e);
       } finally {
@@ -530,38 +593,53 @@
       ws.close();
       throw e;
     }
-    nativeStop = () => { native.stop(); ws.close(); if (decoder && decoder.state !== "closed") decoder.close(); };
+    nativeStop = () => {
+      native.stop(); ws.close();
+      if (decoder && decoder.state !== "closed") decoder.close();
+      while (queue.length) { try { queue.shift().frame.close(); } catch (_) {} }
+    };
     return audioTrack ? [track, audioTrack] : [track];
   }
 
   // Smíchá víc zvukových stop (zvuk z mobilu + mikrofon) do jedné.
   let mixCtx = null;
-  // Všechen zvuk jde přes zpožďovač, aby seděl s obrazem (obraz má delší cestu).
+  // Všechen zvuk jde přes zpožďovač, aby seděl s obrazem.
+  // Synchronizace: kladná = zdrží se zvuk, záporná = zdrží se obraz (jen obrazovka mobilu).
   let delayNode = null;
   function mixAudio(tracks) {
     if (!tracks.length) return tracks;
     mixCtx = new AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
     const dest = mixCtx.createMediaStreamDestination();
     delayNode = mixCtx.createDelay(2);
-    delayNode.delayTime.value = audioDelayMs() / 1000;
+    delayNode.delayTime.value = Math.max(0, syncMs()) / 1000;
     delayNode.connect(dest);
     for (const t of tracks) mixCtx.createMediaStreamSource(new MediaStream([t])).connect(delayNode);
     mixCtx.resume().catch(() => {});
     return dest.stream.getAudioTracks();
   }
 
-  function audioDelayMs() {
-    const v = Number(localStorage.getItem("audioDelayMs"));
-    return Number.isFinite(v) && localStorage.getItem("audioDelayMs") !== null ? v : C.AUDIO_DELAY_MS;
+  function syncMs() {
+    const raw = localStorage.getItem("syncMs");
+    const v = Number(raw);
+    return raw !== null && Number.isFinite(v) ? v : C.AUDIO_DELAY_MS;
   }
-  $("audioDelay").value = audioDelayMs();
-  $("audioDelayVal").textContent = audioDelayMs() + " ms";
-  $("audioDelay").addEventListener("input", () => {
-    const v = Number($("audioDelay").value);
-    localStorage.setItem("audioDelayMs", String(v));
-    $("audioDelayVal").textContent = v + " ms";
-    if (delayNode) delayNode.delayTime.setTargetAtTime(v / 1000, mixCtx.currentTime, 0.05);
-  });
+  function syncLabel(v) {
+    if (v > 0) return "+" + v + " ms (zvuk později)";
+    if (v < 0) return v + " ms (obraz později)";
+    return "0 ms";
+  }
+  function setSync(v) {
+    if (!Number.isFinite(v)) return;
+    v = Math.max(-800, Math.min(800, Math.round(v / 20) * 20));
+    localStorage.setItem("syncMs", String(v));
+    $("audioDelay").value = v;
+    $("audioDelayVal").textContent = syncLabel(v);
+    if (delayNode) delayNode.delayTime.setTargetAtTime(Math.max(0, v) / 1000, mixCtx.currentTime, 0.05);
+    videoDelayMs = Math.max(0, -v);
+  }
+  let videoDelayMs = 0;
+  $("audioDelay").addEventListener("input", () => setSync(Number($("audioDelay").value)));
+  setSync(syncMs());
 
   async function getVideoTrack(source) {
     if (source === "app") return getNativeTracks();

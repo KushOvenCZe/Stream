@@ -202,6 +202,13 @@
       case "kicked":
         stopForGood("Streamer tě ze streamu odpojil", "Do konce tohoto vysílání se nemůžeš vrátit.");
         break;
+      case "admin":
+        $("adminPanel").hidden = !msg.on;
+        S.renderMessage(messages, { system: true, text: msg.on ? "Máš práva správce – nahoře vidíš stav vysílače." : "Práva správce ti byla odebrána." });
+        break;
+      case "adminInfo":
+        renderAdmin(msg);
+        break;
       case "full":
         stopped = true;
         cleanup();
@@ -349,6 +356,57 @@
     stopped = false;
     attempts = 0;
     start();
+  });
+
+  // ---------- panel správce ----------
+  let kickVid = null, syncTouchedAt = 0;
+  function syncLabel(v) {
+    return v > 0 ? "+" + v + " ms (zvuk později)" : v < 0 ? v + " ms (obraz později)" : "0 ms";
+  }
+  function renderAdmin(info) {
+    $("adminPanel").hidden = false;
+    $("adminStatus").textContent = String(info.status || "");
+    $("adminStats").textContent = String(info.stats || "");
+    const ul = $("adminViewers");
+    ul.innerHTML = "";
+    for (const v of info.viewers || []) {
+      const li = document.createElement("li");
+      const name = document.createElement("span");
+      name.textContent = v.name + (v.me ? " (ty)" : "");
+      li.append(name);
+      if (!v.me) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "btn btn-live";
+        b.textContent = "Vyhodit";
+        b.addEventListener("click", () => {
+          kickVid = v.vid;
+          $("kickText").textContent = v.name + " se odpojí a do konce vysílání se nebude moct vrátit.";
+          $("kickDialog").showModal();
+          $("kickCancel").focus();
+        });
+        li.append(b);
+      }
+      ul.append(li);
+    }
+    // Posuvník nepřepisuj, když s ním správce zrovna hýbe.
+    if (Date.now() - syncTouchedAt > 3000 && Number.isFinite(info.sync)) {
+      $("adminSync").value = info.sync;
+      $("adminSyncVal").textContent = syncLabel(info.sync);
+    }
+  }
+  $("kickCancel").addEventListener("click", () => $("kickDialog").close());
+  $("kickConfirm").addEventListener("click", () => {
+    $("kickDialog").close();
+    if (kickVid) safeSend({ t: "kick", vid: kickVid });
+  });
+  let syncTimer = null;
+  $("adminSync").addEventListener("input", () => {
+    syncTouchedAt = Date.now();
+    const v = Number($("adminSync").value);
+    $("adminSyncVal").textContent = syncLabel(v);
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => safeSend({ t: "sync", ms: v }), 150);
   });
 
   // ---------- chat ----------

@@ -221,6 +221,17 @@ button, input, select { font: inherit; color: inherit; }
 
 button.seat { cursor: pointer; padding: 0; font: inherit; font-weight: 800; }
 
+/* ---------- panel správce (u diváka) ---------- */
+.admin { margin: 10px 10px 0; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--ink); border: 1px solid var(--line); }
+.admin summary { cursor: pointer; font-weight: 600; color: var(--gold); }
+.admin .note { padding: 6px 0 0; }
+.admin-viewers { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.admin-viewers li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.admin-viewers .btn { padding: 5px 12px; font-size: 0.85rem; }
+.admin-sync { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--muted); flex-wrap: wrap; }
+.admin-sync input { accent-color: var(--gold); flex: 1; min-width: 120px; }
+.admin-sync output { color: var(--text); font-variant-numeric: tabular-nums; font-size: 0.85rem; }
+
 /* ---------- vyhodit diváka ---------- */
 .kick-dialog {
   border: 0;
