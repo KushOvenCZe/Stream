@@ -17,6 +17,7 @@ object MediaSocket {
     private const val TAG = "MediaSocket"
     const val TYPE_VIDEO: Byte = 1
     const val TYPE_AUDIO: Byte = 2
+    const val TYPE_H264: Byte = 3
 
     val token: String = ByteArray(12).also { SecureRandom().nextBytes(it) }
         .joinToString("") { "%02x".format(it) }
@@ -69,6 +70,23 @@ object MediaSocket {
         send(c, TYPE_AUDIO, pcm, length)
     }
 
+    /** H.264 snímek: [3][1 = klíčový][8 B čas v µs][data]. Nic se nezahazuje. */
+    fun sendH264(data: ByteArray, key: Boolean, ptsUs: Long) {
+        val c = client ?: return
+        if (!c.isOpen) return
+        try {
+            val buf = ByteBuffer.allocate(data.size + 10)
+            buf.put(TYPE_H264)
+            buf.put(if (key) 1 else 0)
+            buf.putLong(ptsUs)
+            buf.put(data)
+            buf.flip()
+            c.send(buf)
+        } catch (e: Exception) {
+            Log.w(TAG, "send failed", e)
+        }
+    }
+
     fun resetPending() = framePending.set(false)
 
     private fun send(c: WebSocket, type: Byte, data: ByteArray, length: Int) {
@@ -92,6 +110,7 @@ object MediaSocket {
             client?.let { if (it !== conn) it.close() }
             client = conn
             framePending.set(false)
+            FrameBus.keyFrameRequester?.invoke()
         }
 
         override fun onClose(conn: WebSocket, code: Int, reason: String?, remote: Boolean) {
@@ -100,6 +119,7 @@ object MediaSocket {
 
         override fun onMessage(conn: WebSocket, message: String) {
             if (message == "f") framePending.set(false)
+            if (message == "k") FrameBus.keyFrameRequester?.invoke()
         }
 
         override fun onMessage(conn: WebSocket, message: ByteBuffer) {}

@@ -150,5 +150,16 @@
     });
   }
 
-  window.StreamCommon = { setupStickers, turnCount, routeOf, peerOptions, loadIceServers, hostPeerId, randomRoom, clean, renderMessage, renderSeats };
+  // Z H.264 (Annex B) vytáhne SPS a sestaví řetězec kodeku, např. "avc1.42c01f".
+  function avcCodecString(data) {
+    for (let i = 0; i + 4 < data.length; i++) {
+      if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1 && (data[i + 3] & 0x1f) === 7) {
+        const hex = (b) => b.toString(16).padStart(2, "0");
+        return "avc1." + hex(data[i + 4]) + hex(data[i + 5]) + hex(data[i + 6]);
+      }
+    }
+    return "avc1.42e01f";
+  }
+
+  window.StreamCommon = { avcCodecString, setupStickers, turnCount, routeOf, peerOptions, loadIceServers, hostPeerId, randomRoom, clean, renderMessage, renderSeats };
 })();

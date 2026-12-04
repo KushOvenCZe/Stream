@@ -284,18 +284,24 @@
         const frame = new VideoFrame(bmp, { timestamp: Math.round(performance.now() * 1000) });
         writer.write(frame).catch(() => {}).finally(() => { try { frame.close(); } catch (_) {} });
       };
+      write.raw = (frame) => {
+        writer.write(frame).catch(() => {}).finally(() => { try { frame.close(); } catch (_) {} });
+      };
     } else {
       canvas = document.createElement("canvas");
       canvas.width = 1280; canvas.height = 720;
       ctx = canvas.getContext("2d");
       track = canvas.captureStream(C.APP_FPS).getVideoTracks()[0];
       write = (bmp) => {
-        if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
-          canvas.width = bmp.width; canvas.height = bmp.height;
+        const bw = bmp.displayWidth || bmp.width, bh = bmp.displayHeight || bmp.height;
+        if (canvas.width !== bw || canvas.height !== bh) {
+          canvas.width = bw; canvas.height = bh;
         }
         ctx.drawImage(bmp, 0, 0);
       };
     }
+
+    let videoMode = "jpeg";
 
     // Zvuk z telefonu: 48 kHz, stereo, 16 bit.
     const wantAudio = $("phoneAudio").checked && native.canCaptureAudio && native.canCaptureAudio();
@@ -323,7 +329,7 @@
     fpsTimer = setInterval(() => {
       if (!stream) return;
       const snd = !audioTrack ? "zvuk z mobilu vypnutý" : audioChunks > 0 ? "zvuk z mobilu jede" : "zvuk z mobilu: ticho";
-      status("Vysíláš obrazovku mobilu – " + frames + " snímků/s, " + snd + ".");
+      status("Vysíláš obrazovku mobilu – " + frames + " snímků/s (" + (videoMode === "h264" ? "HW" : "JPEG") + "), " + snd + ".");
       frames = 0; audioChunks = 0;
     }, 1000);
 
@@ -333,11 +339,51 @@
       ws.onopen = resolve;
       ws.onerror = () => reject(new Error("Nepodařilo se otevřít kanál k aplikaci."));
     });
+    // H.264 z hardwarového enkodéru telefonu → hardwarový dekodér tady.
+    let decoder = null, waitKey = true;
+    const writeFrame = useGenerator
+      ? (frame) => { write.raw(frame); frames++; }
+      : (frame) => { write(frame); frame.close(); frames++; };
+    function newDecoder(codec) {
+      if (decoder && decoder.state !== "closed") { try { decoder.close(); } catch (_) {} }
+      decoder = new VideoDecoder({
+        output: writeFrame,
+        error: (e) => {
+          console.warn("decoder", e);
+          decoder = null; waitKey = true;
+          if (ws.readyState === 1) ws.send("k");
+        }
+      });
+      decoder.configure({ codec, optimizeForLatency: true });
+    }
+    function handleH264(buf) {
+      const view = new DataView(buf);
+      const key = view.getUint8(1) === 1;
+      const ts = Number(view.getBigInt64(2));
+      const data = new Uint8Array(buf, 10);
+      if (key) {
+        const codec = S.avcCodecString(data);
+        if (!decoder || decoder.state === "closed" || decoder.__codec !== codec) {
+          newDecoder(codec);
+          decoder.__codec = codec;
+        }
+        waitKey = false;
+      }
+      if (!decoder || waitKey) return;
+      // Když dekodér nestíhá, raději počkej na další klíčový snímek, než aby rostlo zpoždění.
+      if (decoder.decodeQueueSize > 10) { waitKey = true; ws.send("k"); return; }
+      decoder.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: ts, data }));
+    }
+
     ws.onmessage = async (ev) => {
       if (!(ev.data instanceof ArrayBuffer) || ev.data.byteLength < 2) return;
       const type = new Uint8Array(ev.data, 0, 1)[0];
       if (type === 2) {
         if (writeAudio) writeAudio(ev.data.slice(1));
+        return;
+      }
+      if (type === 3) {
+        try { handleH264(ev.data); } catch (e) { console.warn("h264", e); waitKey = true; }
         return;
       }
       try {
@@ -357,14 +403,22 @@
       window.onNativeCaptureDenied = () => reject(new Error("denied"));
     });
     window.onNativeCaptureStopped = () => { if (stream) stopLive(); };
-    native.start(C.APP_FPS, !!audioTrack);
+    let mode = "jpeg";
+    if (typeof VideoDecoder === "function" && typeof EncodedVideoChunk === "function") {
+      try {
+        const sup = await VideoDecoder.isConfigSupported({ codec: "avc1.42e01f" });
+        if (sup.supported) mode = "h264";
+      } catch (_) {}
+    }
+    videoMode = mode;
+    native.start(C.APP_FPS, !!audioTrack, mode);
     try {
       await started;
     } catch (e) {
       ws.close();
       throw e;
     }
-    nativeStop = () => { native.stop(); ws.close(); };
+    nativeStop = () => { native.stop(); ws.close(); if (decoder && decoder.state !== "closed") decoder.close(); };
     return audioTrack ? [track, audioTrack] : [track];
   }
 

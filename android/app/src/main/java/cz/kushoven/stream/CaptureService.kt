@@ -20,9 +20,14 @@ import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.ImageReader
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.view.Surface
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
@@ -89,6 +94,12 @@ class CaptureService : Service() {
     private val ticker = object : Runnable {
         override fun run() {
             if (!running) return
+            if (encoder != null) {
+                // H.264: snímky jdou samy z enkodéru, tady jen hlídáme otočení.
+                resizeIfNeeded()
+                handler.postDelayed(this, 1000)
+                return
+            }
             val interval = 1000L / FrameBus.fps.coerceIn(5, 60)
             val now = SystemClock.uptimeMillis()
             if (nextTick == 0L || now - nextTick > interval * 3) nextTick = now
@@ -139,6 +150,7 @@ class CaptureService : Service() {
                 projection = p
                 p.registerCallback(projectionCallback, handler)
                 setupDisplay()
+                FrameBus.keyFrameRequester = { requestKeyFrame() }
                 getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, handler)
                 startAudio()
                 running = true
@@ -194,19 +206,32 @@ class CaptureService : Service() {
         val w = metrics.widthPixels
         val h = metrics.heightPixels
         val scale = min(1f, MAX_LONG_SIDE.toFloat() / max(w, h))
-        val tw = ((w * scale).toInt() / 2) * 2
-        val th = ((h * scale).toInt() / 2) * 2
+        // Násobky 16 – hardwarové enkodéry je mají nejradši.
+        val tw = ((w * scale).toInt() / 16) * 16
+        val th = ((h * scale).toInt() / 16) * 16
         return tw to th
     }
+
+    private fun useH264() = FrameBus.mode == "h264"
 
     private fun setupDisplay() {
         val (w, h) = screenSize()
         width = w; height = h
-        val r = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3)
-        reader = r
+        val surface = if (useH264()) {
+            try {
+                startEncoder(w, h)
+            } catch (e: Exception) {
+                // Enkodér nejde spustit – přepni na záložní JPEG režim.
+                Log.w(TAG, "H.264 unavailable, falling back to JPEG", e)
+                FrameBus.mode = "jpeg"
+                ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3).also { reader = it }.surface
+            }
+        } else {
+            ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3).also { reader = it }.surface
+        }
         display = projection!!.createVirtualDisplay(
             "stistkar-stream", w, h, resources.displayMetrics.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, handler
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, handler
         )
     }
 
@@ -215,14 +240,115 @@ class CaptureService : Service() {
         val d = display ?: return
         val (w, h) = screenSize()
         if (w == width && h == height) return
-        val old = reader
-        val r = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3)
-        d.resize(w, h, resources.displayMetrics.densityDpi)
-        d.surface = r.surface
-        reader = r
         width = w; height = h
         lastJpeg = null
-        old?.close()
+        if (encoder != null) {
+            val oldEnc = encoder
+            val oldSurface = encoderSurface
+            val surface = startEncoder(w, h)
+            d.resize(w, h, resources.displayMetrics.densityDpi)
+            d.surface = surface
+            releaseEncoder(oldEnc, oldSurface)
+        } else {
+            val old = reader
+            val r = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3)
+            d.resize(w, h, resources.displayMetrics.densityDpi)
+            d.surface = r.surface
+            reader = r
+            old?.close()
+        }
+    }
+
+    // ---------- hardwarový H.264 enkodér ----------
+    private var encoder: MediaCodec? = null
+    private var encoderSurface: Surface? = null
+    @Volatile private var codecConfig: ByteArray? = null
+
+    private fun startEncoder(w: Int, h: Int): Surface {
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, 8_000_000) // jen uvnitř telefonu, kvalita navrch
+            setInteger(MediaFormat.KEY_FRAME_RATE, FrameBus.fps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+            // Když se obraz nemění, opakuj poslední snímek (10× za s), ať stream nezamrzne.
+            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
+            // Displej může mít 120 Hz – do enkodéru pouštěj max. nastavené FPS.
+            if (Build.VERSION.SDK_INT >= 29) setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, FrameBus.fps.toFloat())
+            setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
+            if (Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+        }
+        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        val callback = object : MediaCodec.Callback() {
+            override fun onInputBufferAvailable(c: MediaCodec, index: Int) {}
+            override fun onOutputFormatChanged(c: MediaCodec, format: MediaFormat) {}
+            override fun onError(c: MediaCodec, e: MediaCodec.CodecException) {
+                Log.e(TAG, "encoder error", e)
+            }
+            override fun onOutputBufferAvailable(c: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
+                try {
+                    val buf = c.getOutputBuffer(index) ?: return
+                    if (info.size > 0) {
+                        buf.position(info.offset)
+                        buf.limit(info.offset + info.size)
+                        val data = ByteArray(info.size)
+                        buf.get(data)
+                        if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
+                            codecConfig = data // SPS + PPS
+                        } else {
+                            val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+                            val cfg = codecConfig
+                            val out = if (key && cfg != null) cfg + data else data
+                            MediaSocket.sendH264(out, key, info.presentationTimeUs)
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "output failed", e)
+                } finally {
+                    try { c.releaseOutputBuffer(index, false) } catch (_: Exception) {}
+                }
+            }
+        }
+        codec.setCallback(callback, handler)
+        try {
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        } catch (e: Exception) {
+            // Některé enkodéry nesnesou volitelné klíče – zkus to bez nich.
+            Log.w(TAG, "configure failed, retrying with basic format", e)
+            codec.reset()
+            codec.setCallback(callback, handler)
+            val basic = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, 8_000_000)
+                setInteger(MediaFormat.KEY_FRAME_RATE, FrameBus.fps)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
+            }
+            try {
+                codec.configure(basic, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            } catch (e2: Exception) {
+                codec.release()
+                throw e2
+            }
+        }
+        val surface = codec.createInputSurface()
+        codec.start()
+        encoder = codec
+        encoderSurface = surface
+        return surface
+    }
+
+    fun requestKeyFrame() {
+        handler.post {
+            try {
+                encoder?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun releaseEncoder(codec: MediaCodec?, surface: Surface?) {
+        try { codec?.stop() } catch (_: Exception) {}
+        try { codec?.release() } catch (_: Exception) {}
+        try { surface?.release() } catch (_: Exception) {}
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -352,6 +478,11 @@ class CaptureService : Service() {
         display = null
         try { reader?.close() } catch (_: Exception) {}
         reader = null
+        releaseEncoder(encoder, encoderSurface)
+        encoder = null
+        encoderSurface = null
+        codecConfig = null
+        FrameBus.keyFrameRequester = null
         projection?.let {
             try { it.unregisterCallback(projectionCallback) } catch (_: Exception) {}
             try { it.stop() } catch (_: Exception) {}

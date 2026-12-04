@@ -181,9 +181,10 @@ class MainActivity : ComponentActivity(), FrameBus.Listener {
         fun canCaptureAudio(): Boolean = Build.VERSION.SDK_INT >= 29
 
         @JavascriptInterface
-        fun start(fps: Int, withAudio: Boolean) {
+        fun start(fps: Int, withAudio: Boolean, mode: String) {
             FrameBus.fps = fps.coerceIn(5, 60)
             FrameBus.withAudio = withAudio
+            FrameBus.mode = if (mode == "jpeg") "jpeg" else "h264"
             runOnUiThread {
                 if (FrameBus.capturing) {
                     onCaptureStarted()
