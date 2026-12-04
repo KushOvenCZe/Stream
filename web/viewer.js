@@ -169,10 +169,9 @@
       c.answer(undefined, { sdpTransform: (sdp) => S.tuneBitrate(S.preferH264(sdp)) });
       c.on("stream", (stream) => {
         if (my !== session || call !== c) return;
-        video.srcObject = stream;
+        if (video.srcObject !== stream) video.srcObject = stream;
         lastFrameAt = Date.now(); // dej mu chvilku na první snímek
-        video.play().catch(() => {});
-        $("unmute").hidden = !(video.muted && stream.getAudioTracks().length);
+        playWithSound();
       });
       c.on("close", () => { if (call === c) call = null; });
     });
@@ -388,11 +387,36 @@
     safeSend({ t: "layout", overlay: $("adminOverlay").checked });
   });
 
-  $("unmute").addEventListener("click", () => {
+  // ---------- zvuk je ve výchozím stavu zapnutý ----------
+  // Prohlížeč dovolí zvuk až po prvním klepnutí na stránku. Zkusí se hned se zvukem;
+  // když to nejde, video jede potichu a zvuk se zapne při prvním klepnutí kamkoli.
+  let soundBlocked = false, playId = 0;
+  function playWithSound() {
+    const id = ++playId;
+    video.muted = false;
+    video.play().then(() => {
+      if (id !== playId) return;
+      soundBlocked = false;
+      $("unmute").hidden = true;
+    }).catch((e) => {
+      if (id !== playId || (e && e.name === "AbortError")) return; // přerušeno novějším spuštěním
+      // Prohlížeč zvuk zatím nepustí → hraj potichu, zvuk zapne první klepnutí.
+      soundBlocked = true;
+      video.muted = true;
+      video.play().catch(() => {});
+      $("unmute").hidden = false;
+    });
+  }
+  function unlockSound() {
+    if (!soundBlocked || !video.srcObject) return;
+    soundBlocked = false;
     video.muted = false;
     video.play().catch(() => {});
     $("unmute").hidden = true;
-  });
+  }
+  ["pointerdown", "touchstart", "keydown"].forEach((ev) =>
+    document.addEventListener(ev, unlockSound, { capture: true, passive: true }));
+  $("unmute").addEventListener("click", unlockSound);
 
   $("fullscreen").addEventListener("click", () => {
     const el = $("screen");
