@@ -307,7 +307,7 @@
     if (hasVideo()) {
       $("stats").hidden = false;
       const i = inbound || {};
-      $("stats").textContent = fps + " fps · " + video.videoHeight + "p" + (i.codec ? " " + i.codec + (i.dec ? " " + i.dec : "") : "") +
+      $("stats").textContent = fps + " fps · " + video.videoWidth + "×" + video.videoHeight + (i.codec ? " " + i.codec + (i.dec ? " " + i.dec : "") : "") +
         (i.recvFps ? " · přichází " + i.recvFps + " fps" : "") +
         (i.loss ? " · ztráta " + i.loss + " %" : "") + (diag.route ? " · " + diag.route : "");
       if (tick % 2 === 0) safeSend({ t: "stats", fps, h: video.videoHeight, recvFps: i.recvFps || 0, loss: i.loss || 0, dropped: i.droppedPs || 0, rtt: i.rtt || 0, kbps: i.kbps || 0, dec: i.dec || "", freezes: i.newFreezes || 0 });

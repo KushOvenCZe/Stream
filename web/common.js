@@ -245,6 +245,7 @@
       if (out.codecId) codec = stats.get(out.codecId);
       return {
         fps: Math.round(out.framesPerSecond || 0),
+        w: out.frameWidth || 0,
         h: out.frameHeight || 0,
         codec: codec ? codec.mimeType.replace("video/", "") : "?",
         hw: out.powerEfficientEncoder === true ? "HW" : out.powerEfficientEncoder === false ? "SW" : "",

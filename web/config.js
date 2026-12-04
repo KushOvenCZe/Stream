@@ -21,6 +21,10 @@ window.STREAM_CONFIG = {
   MIN_BITRATE_KBPS: 2500,
   START_BITRATE_KBPS: 4000,
 
+  // Velikost obrazu z mobilu = délka delší strany v px.
+  // 1280 ≈ 720p (lehčí pro telefon i síť), 1920 ≈ 1080p (ostřejší, náročnější).
+  CAPTURE_LONG_SIDE: 1280,
+
   // Kolik snímků za sekundu posílá aplikace z obrazovky mobilu (strop 60 –
   // displej umí 120 Hz, ale tolik by enkodér telefonu nezvládl).
   APP_FPS: 60,

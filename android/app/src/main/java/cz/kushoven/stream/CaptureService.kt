@@ -53,7 +53,6 @@ class CaptureService : Service() {
         const val CHANNEL_STREAM = "stream"
         const val CHANNEL_CHAT = "chat"
         private const val NOTIF_ID = 1
-        private const val TARGET_SHORT_SIDE = 720
         private const val JPEG_QUALITY = 55
         private const val TAG = "CaptureService"
 
@@ -206,8 +205,8 @@ class CaptureService : Service() {
         dm.getDisplay(Display.DEFAULT_DISPLAY).getRealMetrics(metrics)
         val w = metrics.widthPixels
         val h = metrics.heightPixels
-        // Pevných 720p: kratší strana 720 px (např. 1080×2400 → 720×1600).
-        val scale = min(1f, TARGET_SHORT_SIDE.toFloat() / min(w, h))
+        // Delší strana podle nastavení (výchozí 1280 = obdoba 720p, např. 1080×2400 → 576×1280).
+        val scale = min(1f, FrameBus.longSide.toFloat() / max(w, h))
         // Násobky 16 – hardwarové enkodéry je mají nejradši.
         val tw = ((w * scale).toInt() / 16) * 16
         val th = ((h * scale).toInt() / 16) * 16

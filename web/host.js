@@ -100,7 +100,7 @@
         t += " (" + d.join(", ") + ")";
       }
       if (v.out) {
-        t += " | odesílám " + v.out.fps + " fps " + v.out.h + "p " + v.out.codec + (v.out.hw ? " " + v.out.hw : "");
+        t += " | odesílám " + v.out.fps + " fps " + (v.out.w ? v.out.w + "×" + v.out.h : "") + " " + v.out.codec + (v.out.hw ? " " + v.out.hw : "");
         if (v.out.kbps) t += ", linka " + (v.out.kbps / 1000).toFixed(1) + " Mb/s";
         if (LIMIT[v.out.limit]) t += " – " + LIMIT[v.out.limit];
       }
@@ -654,6 +654,7 @@
       } catch (_) { if (vp8Ok) mode = "auto"; }
     }
     videoMode = mode;
+    if (native.setLongSide) native.setLongSide(C.CAPTURE_LONG_SIDE || 1280);
     native.start(C.APP_FPS, !!audioTrack, mode);
     try {
       await started;
