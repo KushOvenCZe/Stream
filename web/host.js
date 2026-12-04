@@ -107,6 +107,15 @@
       }
       return t;
     });
+    if (stream && sfuPub) {
+      let t = "Do Cloudflare: ";
+      if (sfuOut) {
+        t += "odesílám " + sfuOut.fps + " fps " + (sfuOut.w ? sfuOut.w + "×" + sfuOut.h : "") + " " + sfuOut.codec;
+        if (sfuOut.kbps) t += ", linka " + (sfuOut.kbps / 1000).toFixed(1) + " Mb/s";
+        if (LIMIT[sfuOut.limit]) t += " – " + LIMIT[sfuOut.limit];
+      } else t += "připojuji…";
+      parts.unshift(t);
+    }
     $("viewerStats").textContent = parts.length
       ? parts.join("\n")
       : stream ? "Zatím se nikdo nedívá – pošli odkaz." : "";
@@ -121,6 +130,7 @@
     try { v.conn.close(); } catch (_) {}
     releaseViewerAudio(v);
     detachRemoteMic(vid);
+    if (sfuMics.delete(vid)) broadcastSfu();
     updateSeats();
     if (announce) {
       // Ohlas odchod až za chvíli – když se divák hned vrátí (obnovil stránku), nic se nepíše.
@@ -142,9 +152,13 @@
     for (const v of [...viewers.values()]) {
       const st = v.conn.peerConnection ? v.conn.peerConnection.connectionState : "";
       if (now - v.lastSeen > DEAD_AFTER_MS || st === "failed" || st === "closed") dropViewer(v.vid, true);
-      else safeSend(v.conn, { t: "ping", live: !!stream, overlay: layoutOverlay });
+      else safeSend(v.conn, { t: "ping", live: !!stream, overlay: layoutOverlay, sfu: sfuInfo() });
     }
     // Statistiky odesílání každé 2 s
+    if (stream && sfuPub) {
+      sfuOut = await S.outboundStats(sfuPub.pc);
+      if (statTick % 5 === 0) limitBitrate({ peerConnection: sfuPub.pc });
+    }
     if (stream) {
       for (const v of viewers.values()) if (v.call) {
         v.out = await S.outboundStats(v.call.peerConnection);
@@ -231,7 +245,7 @@
   }
   function setAdmin(vid, on, announce) {
     const v = viewers.get(vid);
-    if (on) adminVids.add(vid); else { adminVids.delete(vid); detachRemoteMic(vid); }
+    if (on) adminVids.add(vid); else { adminVids.delete(vid); detachRemoteMic(vid); if (sfuMics.delete(vid)) broadcastSfu(); }
     if (!v) return;
     safeSend(v.conn, { t: "admin", on });
     if (on) sendAdminInfo(v);
@@ -283,6 +297,87 @@
     }
   }
 
+  // ---------- Cloudflare SFU: video a zvuk se posílají jen jednou ----------
+  let sfuPub = null;        // { pc, sessionId, senders }
+  let sfuOut = null;        // statistiky odesílání do Cloudflare
+  let sfuStarting = false;
+  const sfuMics = new Map(); // vid správce -> { s, name } (jeho mikrofon v SFU)
+
+  function sfuInfo() {
+    return {
+      t: "sfu",
+      s: sfuPub ? sfuPub.sessionId : null,
+      mics: [...sfuMics.entries()].map(([vid, m]) => ({ vid, s: m.s, name: m.name }))
+    };
+  }
+  function broadcastSfu() { broadcast(sfuInfo()); }
+
+  async function startSfu() {
+    if (!window.SFU || !SFU.enabled() || !stream || sfuStarting) return false;
+    sfuStarting = true;
+    try {
+      const items = [];
+      const v = stream.getVideoTracks()[0];
+      const a = stream.getAudioTracks()[0];
+      if (v) items.push({ track: v, name: "video" });
+      if (a) items.push({ track: a, name: "audio" });
+      const pub = await SFU.publish(items, {
+        transformOffer: S.preferH264,
+        transformAnswer: S.tuneBitrate
+      });
+      if (!stream) { try { pub.pc.close(); } catch (_) {} return false; }
+      if (sfuPub) { try { sfuPub.pc.close(); } catch (_) {} }
+      sfuPub = pub;
+      // Pevné rozlišení a strop datového toku i pro odesílání do Cloudflare.
+      limitBitrate({ peerConnection: pub.pc });
+      // Když spojení s Cloudflare spadne, naváže se znovu.
+      pub.pc.addEventListener("connectionstatechange", () => {
+        if (sfuPub !== pub) return;
+        const st = pub.pc.connectionState;
+        if (st === "failed" || st === "closed") restartSfu("spojení s Cloudflare spadlo");
+        if (st === "disconnected") setTimeout(() => {
+          if (sfuPub === pub && pub.pc.connectionState === "disconnected") restartSfu("spojení s Cloudflare se přerušilo");
+        }, 5000);
+      });
+      // Přímá videa divákům už nejsou potřeba.
+      for (const x of viewers.values()) if (x.call) { try { x.call.close(); } catch (_) {} x.call = null; }
+      broadcastSfu();
+      hostNote("Video jde přes Cloudflare – posílá se jen jednou pro všechny diváky.");
+      return true;
+    } catch (e) {
+      console.warn("SFU", e);
+      hostNote("Cloudflare SFU teď nejde (" + (e.message || e) + "). Video jde divákům napřímo.");
+      return false;
+    } finally {
+      sfuStarting = false;
+    }
+  }
+
+  let sfuRestartTimer = null;
+  function restartSfu(why) {
+    if (!stream || sfuRestartTimer) return;
+    hostNote("Obnovuji Cloudflare (" + why + ")…");
+    const old = sfuPub;
+    sfuPub = null;
+    try { if (old) old.pc.close(); } catch (_) {}
+    sfuRestartTimer = setTimeout(async () => {
+      sfuRestartTimer = null;
+      const ok = await startSfu();
+      if (!ok && stream) {
+        // Záloha: přímé spojení s každým divákem.
+        broadcastSfu();
+        for (const v of viewers.values()) { v.lastCallAt = 0; callViewer(v.vid); }
+      }
+    }, 1000);
+  }
+
+  function stopSfu() {
+    clearTimeout(sfuRestartTimer); sfuRestartTimer = null;
+    if (sfuPub) { try { sfuPub.pc.close(); } catch (_) {} }
+    sfuPub = null; sfuOut = null;
+    sfuMics.clear();
+  }
+
   // ---------- vlastní mix zvuku pro každého diváka ----------
   // Každý divák dostane zvuk streamu + hlasy ostatních správců, ale ne svůj vlastní
   // (aby se neslyšel zpožděně).
@@ -331,7 +426,7 @@
 
   function callViewer(vid) {
     const v = viewers.get(vid);
-    if (!v || !stream) return;
+    if (!v || !stream || sfuPub) return; // přes Cloudflare si divák video stáhne sám
     const now = Date.now();
     if (v.lastCallAt && now - v.lastCallAt < 3000) return; // ne moc často
     v.lastCallAt = now;
@@ -434,7 +529,7 @@
         accepted = true;
         const v = { vid, peerId: conn.peer, conn, call: null, name, lastSeen: Date.now(), stats: null };
         viewers.set(vid, v);
-        safeSend(conn, { t: "hello", live: !!stream, history, overlay: layoutOverlay });
+        safeSend(conn, { t: "hello", live: !!stream, history, overlay: layoutOverlay, sfu: sfuInfo() });
         updateSeats();
         if (adminVids.has(vid)) setAdmin(vid, true, false);
         const returning = old || pendingLeave.has(vid) || joinedOnce.has(vid);
@@ -457,7 +552,18 @@
         v.lastSeen = Date.now();
         if (msg.t === "pong") return;
         if (msg.t === "bye") { dropViewer(vid, true); return; }
-        if (msg.t === "needVideo") { if (stream) callViewer(vid); return; }
+        if (msg.t === "needVideo") {
+          if (sfuPub) safeSend(conn, sfuInfo()); else if (stream) callViewer(vid);
+          return;
+        }
+        if (msg.t === "sfuMic") {
+          if (msg.s && adminVids.has(vid)) {
+            sfuMics.set(vid, { s: S.clean(msg.s, 80), name: S.clean(msg.name, 60) });
+            hostNote(v.name + " mluví do streamu.");
+          } else sfuMics.delete(vid);
+          broadcastSfu();
+          return;
+        }
         if (msg.t === "stats") {
           const n = (x) => Math.round(Number(x) || 0);
           v.stats = { fps: n(msg.fps), h: n(msg.h), recvFps: n(msg.recvFps), loss: Number(msg.loss) || 0, dropped: n(msg.dropped), rtt: n(msg.rtt), kbps: n(msg.kbps), dec: String(msg.dec || "").slice(0, 3), freezes: n(msg.freezes) };
@@ -859,9 +965,11 @@
       setLiveUI(true);
       renderViewerStats();
       broadcast({ t: "live", live: true });
-      for (const v of viewers.values()) { v.dest = null; v.lastCallAt = 0; callViewer(v.vid); }
-      for (const v of viewers.values()) if (adminVids.has(v.vid)) safeSend(v.conn, { t: "micResend" });
       status("Vysíláš.");
+      // Nejdřív zkus Cloudflare SFU (jedno odeslání pro všechny), jinak napřímo.
+      const viaSfu = await startSfu();
+      if (!viaSfu) for (const v of viewers.values()) { v.dest = null; v.lastCallAt = 0; callViewer(v.vid); }
+      for (const v of viewers.values()) if (adminVids.has(v.vid)) safeSend(v.conn, { t: "micResend" });
     } catch (e) {
       console.warn(e);
       stream = null;
@@ -878,6 +986,8 @@
       (stream.__sources || []).forEach((t) => t.stop());
     }
     stream = null;
+    stopSfu();
+    broadcastSfu();
     if (micTrack) { micTrack.stop(); micTrack = null; micSource = null; }
     for (const vid of [...remoteMics.keys()]) detachRemoteMic(vid);
     for (const v of viewers.values()) v.dest = null;
@@ -909,5 +1019,5 @@
   });
 
   // Testovací háček
-  window.__host = { viewers, get stream() { return stream; }, room, get peer() { return peer; } };
+  window.__host = { get sfu() { return sfuPub; }, viewers, get stream() { return stream; }, room, get peer() { return peer; } };
 })();

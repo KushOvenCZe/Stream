@@ -40,6 +40,10 @@ window.STREAM_CONFIG = {
   // že nahraješ obrázek do stickers/ a připíšeš ho sem.
   STICKERS: ["s1.webp", "s2.webp", "s3.webp", "s4.webp", "s5.webp", "s6.webp", "s7.webp", "s8.webp", "s9.webp"],
 
+  // Cloudflare Realtime SFU (přes náš Worker). Video se pak posílá jen jednou
+  // a Cloudflare ho rozešle všem divákům. Prázdné = posílat každému zvlášť.
+  SFU_URL: "https://stistkar-sfu.kushoven-6671.workers.dev",
+
   // STUN servery (zdarma, pomáhají najít cestu přes router).
   ICE_SERVERS: [
     { urls: "stun:stun.l.google.com:19302" },

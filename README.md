@@ -55,3 +55,10 @@ Otevři `https://kushovencze.github.io/Stream/vysilac.html`, vyber
 - Na mobilních datech dává 1 divák zhruba 0,5 GB za hodinu (při 1200 kb/s).
   Šetřit můžeš snížením `MAX_BITRATE_KBPS` v `config.js`.
 - Odkaz pro diváky je pořád stejný (kód se uloží v aplikaci).
+
+## Cloudflare SFU (video se posílá jen jednou)
+
+Vysílač pošle obraz a zvuk jednou do Cloudflare a ten je rozešle všem divákům.
+Upload z telefonu tak nezávisí na počtu diváků. Tajný klíč drží Worker
+(`cloudflare/sfu-worker.js`), adresa Workeru je v `web/config.js` (`SFU_URL`).
+Když Cloudflare nejde, stream se sám přepne na přímé spojení s každým divákem.

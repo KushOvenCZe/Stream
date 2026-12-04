@@ -85,8 +85,88 @@
     try { if (conn) conn.close(); } catch (_) {}
     try { if (peer) peer.destroy(); } catch (_) {}
     call = null; conn = null; peer = null;
-    video.srcObject = null;
+    if (!sub) video.srcObject = null; // video z Cloudflare běží dál i při výpadku chatu
     setChatEnabled(false);
+  }
+
+  // ---------- Cloudflare SFU: video se stahuje z Cloudflare ----------
+  let hostSfu = null, sub = null, pullGen = 0, pullRetry = null;
+  const otherMics = new Map(); // vid -> { s, name, pc, el }
+
+  function closeSub() {
+    if (sub) { try { sub.pc.close(); } catch (_) {} }
+    sub = null;
+  }
+
+  async function pullVideo() {
+    const gen = ++pullGen;
+    clearTimeout(pullRetry);
+    closeSub();
+    if (!hostSfu || !live || stopped) return;
+    const remoteSession = hostSfu;
+    let tracks = [];
+    try {
+      const res = await SFU.pull(
+        [{ sessionId: remoteSession, trackName: "video" }, { sessionId: remoteSession, trackName: "audio" }],
+        (track) => {
+          if (gen !== pullGen) return;
+          tracks = tracks.filter((t) => t.kind !== track.kind).concat(track);
+          video.srcObject = new MediaStream(tracks);
+          lastFrameAt = Date.now();
+          playWithSound();
+        }
+      );
+      if (gen !== pullGen) { try { res.pc.close(); } catch (_) {} return; }
+      sub = res;
+      res.pc.addEventListener("connectionstatechange", () => {
+        if (sub !== res) return;
+        if (res.pc.connectionState === "failed") pullVideo();
+        if (res.pc.connectionState === "disconnected") setTimeout(() => {
+          if (sub === res && res.pc.connectionState === "disconnected") pullVideo();
+        }, 4000);
+      });
+    } catch (e) {
+      console.warn("SFU pull", e);
+      if (gen === pullGen) pullRetry = setTimeout(pullVideo, 3000);
+    }
+  }
+
+  function applySfu(info) {
+    if (!info || !window.SFU) return;
+    const s = info.s || null;
+    if (s !== hostSfu) {
+      hostSfu = s;
+      if (s) pullVideo(); else { pullGen++; closeSub(); }
+      if (myMicOn) resendMic();
+    }
+    syncMics(info.mics || []);
+  }
+
+  // Mikrofony ostatních správců (přes Cloudflare) – svůj vlastní neposlouchám.
+  function syncMics(list) {
+    const want = new Map(list.filter((m) => m.vid !== vid && m.s).map((m) => [m.vid, m]));
+    for (const [id, m] of otherMics) {
+      const w = want.get(id);
+      if (!w || w.s !== m.s) {
+        try { m.pc && m.pc.close(); } catch (_) {}
+        try { m.el.srcObject = null; m.el.remove(); } catch (_) {}
+        otherMics.delete(id);
+      }
+    }
+    for (const [id, m] of want) {
+      if (otherMics.has(id)) continue;
+      const entry = { s: m.s, name: m.name, pc: null, el: new Audio() };
+      entry.el.autoplay = true;
+      entry.el.hidden = true;
+      document.body.appendChild(entry.el);
+      otherMics.set(id, entry);
+      SFU.pull([{ sessionId: m.s, trackName: m.name }], (track) => {
+        entry.el.srcObject = new MediaStream([track]);
+        entry.el.play().catch(() => {});
+      }).then((r) => {
+        if (otherMics.get(id) === entry) entry.pc = r.pc; else r.pc.close();
+      }).catch(() => { if (otherMics.get(id) === entry) { otherMics.delete(id); entry.el.remove(); } });
+    }
   }
 
   // Zahodí sezení a za chvilku naváže nové.
@@ -139,7 +219,7 @@
         attempts = 0;
         lastHostMsg = Date.now();
         setChatEnabled(true);
-        if (myMicOn) setTimeout(startMicCall, 1500); // po obnovení spojení znovu poslat hlas
+        if (myMicOn) setTimeout(resendMic, 1500); // po obnovení spojení znovu poslat hlas
       });
       conn.on("data", (msg) => { if (my === session) onHostMessage(msg); });
       conn.on("close", () => {
@@ -181,8 +261,12 @@
     if (!msg || typeof msg !== "object") return;
     lastHostMsg = Date.now();
     switch (msg.t) {
+      case "sfu":
+        applySfu(msg);
+        break;
       case "ping":
         safeSend({ t: "pong" });
+        if (msg.sfu) applySfu(msg.sfu);
         if (typeof msg.overlay === "boolean" && msg.overlay !== overlayOn) setOverlay(msg.overlay);
         if (msg.live !== live) setLive(!!msg.live);
         break;
@@ -191,6 +275,7 @@
         (msg.history || []).forEach((m) => S.renderMessage(messages, m, myName, true));
         if (typeof msg.overlay === "boolean") setOverlay(msg.overlay);
         setLive(!!msg.live);
+        if (msg.sfu) applySfu(msg.sfu);
         break;
       case "chat":
         // Vlastní zprávu vždy ukaž (posuň na konec), cizí jen když jsi dole.
@@ -209,7 +294,7 @@
         stopForGood("Streamer tě ze streamu odpojil", "Do konce tohoto vysílání se nemůžeš vrátit.");
         break;
       case "micResend":
-        startMicCall();
+        resendMic();
         break;
       case "admin":
         $("adminBtn").hidden = !msg.on;
@@ -232,6 +317,7 @@
     live = on;
     setPill(on);
     if (!on) {
+      pullGen++; closeSub(); hostSfu = null;
       video.srcObject = null;
       try { if (call) call.close(); } catch (_) {}
       call = null;
@@ -239,6 +325,7 @@
     } else if (!hasVideo()) {
       showEmpty("Načítám obraz…", "Navazuji spojení s videem.");
       lastVideoAsk = Date.now(); // streamer volá sám, chvíli počkej
+      if (hostSfu && !sub) pullVideo();
     }
   }
 
@@ -296,24 +383,25 @@
     if (connected && live) {
       if (hasVideo()) {
         $("empty").hidden = true;
-      } else if (now - lastVideoAsk > 6000) {
+      } else if (now - lastVideoAsk > (hostSfu ? 9000 : 6000)) {
         lastVideoAsk = now;
         showEmpty("Načítám obraz…", "Obraz nepřichází, žádám o něj znovu…");
-        safeSend({ t: "needVideo" });
+        if (hostSfu) pullVideo(); else safeSend({ t: "needVideo" });
       }
     }
 
     // Ukazatel kvality na videu + hlášení streamerovi
-    if (call && call.peerConnection) {
-      diag.video = call.peerConnection.iceConnectionState;
-      if (tick % 3 === 0) diag.route = await S.routeOf(call.peerConnection);
+    const vpc = sub ? sub.pc : (call && call.peerConnection);
+    if (vpc) {
+      diag.video = vpc.iceConnectionState + (sub ? " (Cloudflare)" : "");
+      if (tick % 3 === 0) diag.route = sub ? "přes Cloudflare" : await S.routeOf(vpc);
     } else {
       diag.video = "–";
     }
     diag.chat = connected ? "ok" : (conn && conn.peerConnection ? conn.peerConnection.iceConnectionState : "–");
-    if (connected && !diag.route && tick % 3 === 0) diag.route = await S.routeOf(conn.peerConnection);
+    if (connected && !vpc && !diag.route && tick % 3 === 0) diag.route = await S.routeOf(conn.peerConnection);
 
-    if (call && call.peerConnection && tick % 2 === 0) inbound = await meter(call.peerConnection);
+    if (vpc && tick % 2 === 0) inbound = await meter(vpc);
     if (hasVideo()) {
       const i = inbound || {};
       $("adminMine").textContent = "U tebe: " + fps + " fps · " + video.videoWidth + "×" + video.videoHeight + (i.codec ? " " + i.codec + (i.dec ? " " + i.dec : "") : "") +
@@ -408,6 +496,7 @@
     });
   }
   function unlockSound() {
+    for (const m of otherMics.values()) if (m.el.paused && m.el.srcObject) m.el.play().catch(() => {});
     if (!soundBlocked || !video.srcObject) return;
     soundBlocked = false;
     video.muted = false;
@@ -434,7 +523,7 @@
 
   // ---------- panel správce ----------
   // ---------- můj mikrofon (správce mluví do streamu) ----------
-  let myMicOn = false, micStream = null, micCall = null;
+  let myMicOn = false, micStream = null, micCall = null, micPub = null;
   function micNote(t) { $("myMicNote").hidden = !t; $("myMicNote").textContent = t || ""; }
   function startMicCall() {
     if (!myMicOn || !micStream || !peer || !(conn && conn.open)) return;
@@ -442,6 +531,30 @@
     micCall = peer.call(hostId, micStream, { metadata: { type: "mic", vid } });
     micNote("Mluvíš do streamu – ostatní tě slyší.");
   }
+  // Přes Cloudflare: svůj mikrofon pošlu do SFU a streamer to oznámí ostatním.
+  async function publishMic() {
+    if (!myMicOn || !micStream || !hostSfu) return;
+    if (micPub) { try { micPub.pc.close(); } catch (_) {} micPub = null; }
+    const name = "mic-" + vid;
+    try {
+      const pub = await SFU.publish([{ track: micStream.getAudioTracks()[0], name }]);
+      if (!myMicOn) { pub.pc.close(); return; }
+      micPub = pub;
+      safeSend({ t: "sfuMic", s: pub.sessionId, name });
+      micNote("Mluvíš do streamu – ostatní tě slyší.");
+    } catch (e) {
+      micNote("Mikrofon se nepodařilo poslat (" + (e.message || e) + "). Zkouším napřímo…");
+      startMicCall();
+    }
+  }
+  function resendMic() {
+    if (!myMicOn) return;
+    if (hostSfu) {
+      if (micPub && micPub.pc.connectionState === "connected") safeSend({ t: "sfuMic", s: micPub.sessionId, name: "mic-" + vid });
+      else publishMic();
+    } else startMicCall();
+  }
+
   async function setMyMic(on) {
     myMicOn = on;
     $("adminMyMic").checked = on;
@@ -450,7 +563,7 @@
         if (!micStream || micStream.getAudioTracks().every((t) => t.readyState === "ended")) {
           micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
         }
-        startMicCall();
+        if (hostSfu) await publishMic(); else startMicCall();
       } catch (e) {
         myMicOn = false;
         $("adminMyMic").checked = false;
@@ -459,6 +572,7 @@
     } else {
       try { if (micCall) micCall.close(); } catch (_) {}
       micCall = null;
+      if (micPub) { try { micPub.pc.close(); } catch (_) {} micPub = null; safeSend({ t: "sfuMic", s: null }); }
       if (micStream) micStream.getTracks().forEach((t) => t.stop());
       micStream = null;
       micNote("");
@@ -538,7 +652,7 @@
   });
 
   // Háček pro automatické testy.
-  window.__viewer = { get conn() { return conn; }, get session() { return session; } };
+  window.__viewer = { get conn() { return conn; }, get session() { return session; }, get sub() { return sub; }, get hostSfu() { return hostSfu; } };
 
   start();
 })();
