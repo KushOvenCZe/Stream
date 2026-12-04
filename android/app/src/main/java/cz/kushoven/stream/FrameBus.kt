@@ -1,16 +1,17 @@
 package cz.kushoven.stream
 
 /**
- * Spojka mezi službou, která snímá obrazovku, a WebView s vysílačem.
+ * Stav snímání sdílený mezi službou a aktivitou.
+ * Samotný obraz a zvuk jdou přes [MediaSocket].
  */
 object FrameBus {
     interface Listener {
-        fun onFrame(base64Jpeg: String)
         fun onCaptureStarted()
         fun onCaptureStopped()
     }
 
     @Volatile var listener: Listener? = null
     @Volatile var capturing: Boolean = false
-    @Volatile var fps: Int = 15
+    @Volatile var fps: Int = 30
+    @Volatile var withAudio: Boolean = true
 }

@@ -10,7 +10,6 @@ import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
-import android.os.SystemClock
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
@@ -23,7 +22,6 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.webkit.WebViewAssetLoader
-import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : ComponentActivity(), FrameBus.Listener {
 
@@ -33,8 +31,6 @@ class MainActivity : ComponentActivity(), FrameBus.Listener {
     }
 
     private lateinit var web: WebView
-    private val framePending = AtomicBoolean(false)
-    @Volatile private var framePendingSince = 0L
     private var pendingWebRequest: PermissionRequest? = null
     private var chatNotifId = 100
 
@@ -73,7 +69,10 @@ class MainActivity : ComponentActivity(), FrameBus.Listener {
             javaScriptEnabled = true
             domStorageEnabled = true
             mediaPlaybackRequiresUserGesture = false
+            // Dovolí spojení na místní kanál ws://127.0.0.1.
+            mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
         }
+        Thread { MediaSocket.start() }.start()
         // Ať se WebView nezpomalí, když je aplikace na pozadí a streamuje se.
         web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
 
@@ -145,21 +144,12 @@ class MainActivity : ComponentActivity(), FrameBus.Listener {
 
     // ---------- FrameBus.Listener ----------
 
-    override fun onFrame(base64Jpeg: String) {
-        val now = SystemClock.uptimeMillis()
-        // Pokud WebView ještě zpracovává předchozí snímek, tenhle zahodíme.
-        if (framePending.get() && now - framePendingSince < 500) return
-        framePending.set(true)
-        framePendingSince = now
-        js("window.onNativeFrame && window.onNativeFrame('$base64Jpeg')")
-    }
-
     override fun onCaptureStarted() {
         js("window.onNativeCaptureStarted && window.onNativeCaptureStarted()")
     }
 
     override fun onCaptureStopped() {
-        framePending.set(false)
+        MediaSocket.resetPending()
         js("window.onNativeCaptureStopped && window.onNativeCaptureStopped()")
     }
 
@@ -182,8 +172,18 @@ class MainActivity : ComponentActivity(), FrameBus.Listener {
 
     inner class Bridge {
         @JavascriptInterface
-        fun start(fps: Int) {
+        fun port(): Int = MediaSocket.port
+
+        @JavascriptInterface
+        fun token(): String = MediaSocket.token
+
+        @JavascriptInterface
+        fun canCaptureAudio(): Boolean = Build.VERSION.SDK_INT >= 29
+
+        @JavascriptInterface
+        fun start(fps: Int, withAudio: Boolean) {
             FrameBus.fps = fps.coerceIn(5, 60)
+            FrameBus.withAudio = withAudio
             runOnUiThread {
                 if (FrameBus.capturing) {
                     onCaptureStarted()
@@ -197,11 +197,6 @@ class MainActivity : ComponentActivity(), FrameBus.Listener {
         @JavascriptInterface
         fun stop() {
             runOnUiThread { stopCaptureService() }
-        }
-
-        @JavascriptInterface
-        fun frameDone() {
-            framePending.set(false)
         }
 
         @JavascriptInterface

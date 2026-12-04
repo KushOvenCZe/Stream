@@ -15,6 +15,10 @@ import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioRecord
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -23,7 +27,6 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.SystemClock
-import android.util.Base64
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
@@ -71,7 +74,7 @@ class CaptureService : Service() {
 
     private var bitmap: Bitmap? = null
     private val jpeg = ByteArrayOutputStream(256 * 1024)
-    private var lastB64: String? = null
+    private var lastJpeg: ByteArray? = null
     private var lastSentAt = 0L
     private var running = false
 
@@ -134,6 +137,7 @@ class CaptureService : Service() {
                 projection = p
                 p.registerCallback(projectionCallback, handler)
                 setupDisplay()
+                startAudio()
                 running = true
                 FrameBus.capturing = true
                 FrameBus.listener?.onCaptureStarted()
@@ -228,7 +232,7 @@ class CaptureService : Service() {
         val now = SystemClock.uptimeMillis()
         if (image == null) {
             // Obraz se nemění – jednou za sekundu pošli poslední snímek (kvůli novým divákům).
-            val last = lastB64
+            val last = lastJpeg
             if (last != null && now - lastSentAt > 1000) send(last, now)
             return
         }
@@ -247,9 +251,9 @@ class CaptureService : Service() {
             jpeg.reset()
             out.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, jpeg)
             if (out !== bmp) out.recycle()
-            val b64 = Base64.encodeToString(jpeg.toByteArray(), Base64.NO_WRAP)
-            lastB64 = b64
-            send(b64, now)
+            val bytes = jpeg.toByteArray()
+            lastJpeg = bytes
+            send(bytes, now)
         } catch (e: Exception) {
             Log.w(TAG, "frame failed", e)
         } finally {
@@ -257,14 +261,75 @@ class CaptureService : Service() {
         }
     }
 
-    private fun send(b64: String, now: Long) {
+    private fun send(bytes: ByteArray, now: Long) {
         lastSentAt = now
-        FrameBus.listener?.onFrame(b64)
+        MediaSocket.sendVideo(bytes, now)
+    }
+
+    // ---------- zvuk z telefonu (Android 10+) ----------
+    private var audioThread: Thread? = null
+    @Volatile private var audioRunning = false
+
+    private fun startAudio() {
+        if (Build.VERSION.SDK_INT < 29 || !FrameBus.withAudio) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        val p = projection ?: return
+        try {
+            val config = AudioPlaybackCaptureConfiguration.Builder(p)
+                .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                .build()
+            val format = AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(48000)
+                .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
+                .build()
+            val minBuf = AudioRecord.getMinBufferSize(48000, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+            val record = AudioRecord.Builder()
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(max(minBuf, 3840 * 8))
+                .setAudioPlaybackCaptureConfig(config)
+                .build()
+            audioRunning = true
+            audioThread = Thread({
+                val chunk = ByteArray(3840) // 20 ms: 960 vzorků × 2 kanály × 2 bajty
+                try {
+                    record.startRecording()
+                    while (audioRunning) {
+                        var off = 0
+                        while (off < chunk.size && audioRunning) {
+                            val n = record.read(chunk, off, chunk.size - off)
+                            if (n <= 0) break
+                            off += n
+                        }
+                        if (off == chunk.size) MediaSocket.sendAudio(chunk, off)
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "audio failed", e)
+                } finally {
+                    try { record.stop() } catch (_: Exception) {}
+                    record.release()
+                }
+            }, "playback-capture").also {
+                it.priority = Thread.MAX_PRIORITY
+                it.start()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "audio capture unavailable", e)
+        }
+    }
+
+    private fun stopAudio() {
+        audioRunning = false
+        audioThread?.join(500)
+        audioThread = null
     }
 
     private fun stopCapture() {
         if (!running && projection == null) return
         running = false
+        stopAudio()
         nextTick = 0L
         handler.removeCallbacks(ticker)
         try { display?.release() } catch (_: Exception) {}
@@ -276,7 +341,7 @@ class CaptureService : Service() {
             try { it.stop() } catch (_: Exception) {}
         }
         projection = null
-        lastB64 = null
+        lastJpeg = null
         bitmap?.recycle(); bitmap = null
         FrameBus.capturing = false
         FrameBus.listener?.onCaptureStopped()
