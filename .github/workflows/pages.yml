@@ -5,8 +5,8 @@ on:
     branches: [main]
     paths: ["web/**", ".github/workflows/pages.yml"]
   schedule:
-    # Každý den obnoví dočasné TURN údaje (platí 3 dny).
-    - cron: "17 3 * * *"
+    # Dvakrát denně obnoví dočasné TURN údaje.
+    - cron: "17 3,15 * * *"
   workflow_dispatch:
 
 permissions:
@@ -41,14 +41,28 @@ jobs:
           fi
           CF_TURN_KEY_ID="$(echo -n "$CF_TURN_KEY_ID" | tr -d '[:space:]')"
           CF_TURN_API_TOKEN="$(echo -n "$CF_TURN_API_TOKEN" | tr -d '[:space:]')"
-          HTTP=$(curl -sS -o resp.json -w "%{http_code}" -X POST \
-            "https://rtc.live.cloudflare.com/v1/turn/keys/${CF_TURN_KEY_ID}/credentials/generate-ice-servers" \
-            -H "Authorization: Bearer ${CF_TURN_API_TOKEN}" \
-            -H "Content-Type: application/json" \
-            -d '{"ttl": 259200}')
+          # Zkusí platnost 48 h, a když ji Cloudflare nevezme, tak 24 h.
+          for TTL in 172800 86400; do
+            HTTP=$(curl -sS -o resp.json -w "%{http_code}" -X POST \
+              "https://rtc.live.cloudflare.com/v1/turn/keys/${CF_TURN_KEY_ID}/credentials/generate-ice-servers" \
+              -H "Authorization: Bearer ${CF_TURN_API_TOKEN}" \
+              -H "Content-Type: application/json" \
+              -d "{\"ttl\": ${TTL}}")
+            echo "TTL ${TTL}: HTTP ${HTTP}"
+            if [ "$HTTP" = "200" ] || [ "$HTTP" = "201" ]; then break; fi
+            # Odpověď Cloudflaru (jen chybová hláška, neobsahuje klíč).
+            MSG=$(head -c 400 resp.json | tr -d '\n')
+            echo "Odpověď: $MSG"
+          done
           if [ "$HTTP" != "200" ] && [ "$HTTP" != "201" ]; then
-            echo "::error::Cloudflare odmítl klíč (HTTP $HTTP). Zkontroluj, že CF_TURN_KEY_ID je Turn Token ID a CF_TURN_API_TOKEN je API token."
-            echo "### ❌ TURN: Cloudflare odmítl klíč (HTTP $HTTP)" >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Cloudflare odmítl požadavek (HTTP $HTTP): $MSG"
+            {
+              echo "### ❌ TURN: Cloudflare odmítl požadavek (HTTP $HTTP)"
+              echo
+              echo "Odpověď Cloudflaru: \`$MSG\`"
+              echo
+              echo "Délka ID klíče: ${#CF_TURN_KEY_ID} znaků, délka tokenu: ${#CF_TURN_API_TOKEN} znaků."
+            } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
           jq -c '.iceServers' resp.json > web/turn.json
