@@ -233,6 +233,9 @@
     return !!(video.srcObject && Date.now() - lastFrameAt < 5000);
   }
 
+  const meter = S.makeInboundMeter();
+  let inbound = null;
+
   async function inboundCodec(pc) {
     try {
       const st = await pc.getStats();
@@ -293,11 +296,14 @@
     diag.chat = connected ? "ok" : (conn && conn.peerConnection ? conn.peerConnection.iceConnectionState : "–");
     if (connected && !diag.route && tick % 3 === 0) diag.route = await S.routeOf(conn.peerConnection);
 
+    if (call && call.peerConnection && tick % 2 === 0) inbound = await meter(call.peerConnection);
     if (hasVideo()) {
       $("stats").hidden = false;
-      if (tick % 3 === 0 && call) diag.codec = await inboundCodec(call.peerConnection);
-      $("stats").textContent = fps + " fps · " + video.videoHeight + "p" + (diag.codec ? " · " + diag.codec : "") + (diag.route ? " · " + diag.route : "");
-      if (tick % 2 === 0) safeSend({ t: "stats", fps, h: video.videoHeight });
+      const i = inbound || {};
+      $("stats").textContent = fps + " fps · " + video.videoHeight + "p" + (i.codec ? " " + i.codec + (i.dec ? " " + i.dec : "") : "") +
+        (i.recvFps ? " · přichází " + i.recvFps + " fps" : "") +
+        (i.loss ? " · ztráta " + i.loss + " %" : "") + (diag.route ? " · " + diag.route : "");
+      if (tick % 2 === 0) safeSend({ t: "stats", fps, h: video.videoHeight, recvFps: i.recvFps || 0, loss: i.loss || 0, dropped: i.droppedPs || 0, rtt: i.rtt || 0, kbps: i.kbps || 0, dec: i.dec || "", freezes: i.newFreezes || 0 });
     } else {
       $("stats").hidden = true;
     }

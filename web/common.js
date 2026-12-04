@@ -125,7 +125,9 @@
       const local = stats.get(pair.localCandidateId);
       const remote = stats.get(pair.remoteCandidateId);
       const relay = (local && local.candidateType === "relay") || (remote && remote.candidateType === "relay");
-      return relay ? "přes TURN" : "přímé";
+      if (relay) return "přes TURN";
+      const lan = local && local.candidateType === "host" && remote && (remote.candidateType === "host" || remote.candidateType === "prflx");
+      return lan ? "přes místní síť" : "přímé";
     } catch (_) { return ""; }
   }
 
@@ -222,5 +224,46 @@
     } catch (_) { return null; }
   }
 
-  window.StreamCommon = { ticker, preferH264, outboundStats, avcCodecString, setupStickers, turnCount, routeOf, peerOptions, loadIceServers, hostPeerId, randomRoom, clean, renderMessage, renderSeats };
+  // Statistiky přijímaného videa u diváka (ztráty, zahozené snímky, zamrznutí).
+  function makeInboundMeter() {
+    let prev = null;
+    return async function (pc) {
+      if (!pc || !pc.getStats) return null;
+      try {
+        const stats = await pc.getStats();
+        let inb = null, pair = null;
+        stats.forEach((r) => {
+          if (r.type === "inbound-rtp" && r.kind === "video") inb = r;
+          if (r.type === "transport" && r.selectedCandidatePairId) pair = stats.get(r.selectedCandidatePairId);
+        });
+        if (!inb) return null;
+        const cur = {
+          t: inb.timestamp, recv: inb.packetsReceived || 0, lost: inb.packetsLost || 0,
+          dropped: inb.framesDropped || 0, decoded: inb.framesDecoded || 0, received: inb.framesReceived || 0,
+          freezes: inb.freezeCount || 0, plis: inb.pliCount || 0
+        };
+        const codec = inb.codecId && stats.get(inb.codecId);
+        let res = {
+          codec: codec ? codec.mimeType.replace("video/", "") : "",
+          dec: inb.powerEfficientDecoder === true ? "HW" : inb.powerEfficientDecoder === false ? "SW" : "",
+          rtt: pair && pair.currentRoundTripTime ? Math.round(pair.currentRoundTripTime * 1000) : 0,
+          kbps: 0, loss: 0, droppedPs: 0, recvFps: 0, freezes: cur.freezes
+        };
+        if (prev && cur.t > prev.t) {
+          const dt = (cur.t - prev.t) / 1000;
+          const got = cur.recv - prev.recv, lost = cur.lost - prev.lost;
+          res.loss = got + lost > 0 ? Math.max(0, Math.round((lost / (got + lost)) * 1000) / 10) : 0;
+          res.droppedPs = Math.round((cur.dropped - prev.dropped) / dt);
+          res.recvFps = Math.round((cur.received - prev.received) / dt);
+          res.kbps = Math.round(((inb.bytesReceived || 0) - (prev.bytes || 0)) * 8 / dt / 1000);
+          res.newFreezes = cur.freezes - prev.freezes;
+        }
+        cur.bytes = inb.bytesReceived || 0;
+        prev = cur;
+        return res;
+      } catch (_) { return null; }
+    };
+  }
+
+  window.StreamCommon = { makeInboundMeter, ticker, preferH264, outboundStats, avcCodecString, setupStickers, turnCount, routeOf, peerOptions, loadIceServers, hostPeerId, randomRoom, clean, renderMessage, renderSeats };
 })();

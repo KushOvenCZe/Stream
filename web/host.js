@@ -86,6 +86,15 @@
     const parts = [...viewers.values()].map((v) => {
       if (!stream) return v.name + ": čeká na stream";
       let t = v.name + ": " + (v.stats ? v.stats.fps + " fps u diváka" : "načítá…");
+      if (v.stats) {
+        const d = [];
+        if (v.stats.recvFps) d.push("dorazí " + v.stats.recvFps + " fps");
+        d.push("ztráta " + v.stats.loss + " %");
+        if (v.stats.dropped) d.push("nestíhá dekódovat " + v.stats.dropped + "/s");
+        if (v.stats.rtt) d.push("ping " + v.stats.rtt + " ms");
+        if (v.stats.kbps) d.push((v.stats.kbps / 1000).toFixed(1) + " Mb/s");
+        t += " (" + d.join(", ") + ")";
+      }
       if (v.out) {
         t += " | odesílám " + v.out.fps + " fps " + v.out.h + "p " + v.out.codec + (v.out.hw ? " " + v.out.hw : "");
         if (v.out.kbps) t += ", linka " + (v.out.kbps / 1000).toFixed(1) + " Mb/s";
@@ -242,6 +251,14 @@
 
   // ---------- PeerJS ----------
   status("Připojuji se k serveru…");
+  // Chrome skrývá místní IP adresu, dokud stránka nemá povolený mikrofon/kameru.
+  // Bez ní se telefony ve stejné síti (třeba na hotspotu) nenajdou a video jde
+  // zbytečně přes internet a TURN. Krátké povolení mikrofonu přímé spojení odemkne
+  // (nic se nenahrává – stopa se hned zastaví).
+  try {
+    const unlock = await navigator.mediaDevices.getUserMedia({ audio: true });
+    unlock.getTracks().forEach((t) => t.stop());
+  } catch (_) { /* bez povolení to pojede přes TURN jako dřív */ }
   const iceServers = await S.loadIceServers();
   let peer;
 
@@ -332,7 +349,8 @@
         if (msg.t === "bye") { dropViewer(vid, true); return; }
         if (msg.t === "needVideo") { if (stream) callViewer(vid); return; }
         if (msg.t === "stats") {
-          v.stats = { fps: Math.round(Number(msg.fps) || 0), h: Math.round(Number(msg.h) || 0) };
+          const n = (x) => Math.round(Number(x) || 0);
+          v.stats = { fps: n(msg.fps), h: n(msg.h), recvFps: n(msg.recvFps), loss: Number(msg.loss) || 0, dropped: n(msg.dropped), rtt: n(msg.rtt), kbps: n(msg.kbps), dec: String(msg.dec || "").slice(0, 3), freezes: n(msg.freezes) };
           renderViewerStats();
           return;
         }
