@@ -92,5 +92,27 @@
     el.setAttribute("aria-label", names.length + " z " + C.MAX_VIEWERS + " diváků");
   }
 
-  window.StreamCommon = { peerOptions, loadIceServers, hostPeerId, randomRoom, clean, renderMessage, renderSeats };
+  function turnCount(servers) {
+    return servers.filter((s) => [].concat(s.urls || s.url || []).some((u) => /^turns?:/.test(u))).length;
+  }
+
+  // Zjistí, jakou cestou spojení vede: přímo, nebo přes TURN server.
+  async function routeOf(pc) {
+    if (!pc || !pc.getStats) return "";
+    try {
+      const stats = await pc.getStats();
+      let pair = null;
+      stats.forEach((r) => {
+        if (r.type === "transport" && r.selectedCandidatePairId) pair = stats.get(r.selectedCandidatePairId);
+      });
+      if (!pair) stats.forEach((r) => { if (r.type === "candidate-pair" && r.nominated && r.state === "succeeded") pair = r; });
+      if (!pair) return "";
+      const local = stats.get(pair.localCandidateId);
+      const remote = stats.get(pair.remoteCandidateId);
+      const relay = (local && local.candidateType === "relay") || (remote && remote.candidateType === "relay");
+      return relay ? "přes TURN" : "přímé";
+    } catch (_) { return ""; }
+  }
+
+  window.StreamCommon = { turnCount, routeOf, peerOptions, loadIceServers, hostPeerId, randomRoom, clean, renderMessage, renderSeats };
 })();

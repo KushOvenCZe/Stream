@@ -51,7 +51,22 @@
   }
 
   // ---------- připojení ----------
+  showEmpty("Připojuji se…", "Načítám nastavení…");
   const iceServers = await S.loadIceServers();
+  const diag = { server: "připojuji", chat: "–", video: "–", route: "" };
+  setInterval(async () => {
+    if (conn && conn.peerConnection) diag.chat = conn.open ? "ok" : conn.peerConnection.iceConnectionState;
+    if (videoCall && videoCall.peerConnection) {
+      diag.video = videoCall.peerConnection.iceConnectionState;
+      diag.route = await S.routeOf(videoCall.peerConnection);
+    } else if (conn && conn.open && !diag.route) {
+      diag.route = await S.routeOf(conn.peerConnection);
+    }
+    $("diag").textContent =
+      "Server: " + diag.server + " | TURN: " + S.turnCount(iceServers) +
+      " | Chat: " + diag.chat + " | Video: " + diag.video + (diag.route ? " | Spojení: " + diag.route : "");
+  }, 1000);
+  let videoCall = null;
   const hostId = S.hostPeerId(room);
   let peer = null;
   let conn = null;
@@ -69,13 +84,28 @@
     retryTimer = setTimeout(connectToHost, 4000);
   }
 
+  let failReason = "";
+
   function connectToHost() {
     if (!peer || peer.destroyed) return;
     if (peer.disconnected) { peer.reconnect(); return; }
     if (conn && conn.open) return;
+    if (conn) { try { conn.close(); } catch (_) {} }
+    showEmpty("Připojuji se…", "Navazuji spojení se streamerem…");
     conn = peer.connect(hostId, { reliable: true, metadata: { name: myName } });
+    const thisConn = conn;
+    // Když se spojení nenaváže do 20 s, zkusíme to znovu.
+    setTimeout(() => {
+      if (thisConn === conn && !thisConn.open) {
+        failReason = "Spojení se streamerem se nepodařilo navázat. Zkouším znovu…";
+        try { thisConn.close(); } catch (_) {}
+        showEmpty("Nedaří se spojit", failReason);
+        scheduleRetry();
+      }
+    }, 20000);
 
     conn.on("open", () => {
+      failReason = "";
       setChatEnabled(true);
     });
 
@@ -101,7 +131,7 @@
 
     conn.on("close", () => {
       setChatEnabled(false);
-      if (full) return;
+      if (full || thisConn !== conn || failReason) return;
       setLive(false);
       showEmpty("Spojení se ztratilo", "Zkouším se znovu připojit…");
       scheduleRetry();
@@ -111,7 +141,11 @@
 
   function startPeer() {
     peer = new Peer(undefined, S.peerOptions(iceServers));
-    peer.on("open", connectToHost);
+    showEmpty("Připojuji se…", "Připojuji se k serveru…");
+    const serverTimer = setTimeout(() => {
+      if (!peer.open) { diag.server = "nedostupný"; showEmpty("Nejde se spojit se serverem", "Signalizační server neodpovídá. Zkus obnovit stránku."); }
+    }, 12000);
+    peer.on("open", () => { clearTimeout(serverTimer); diag.server = "ok"; connectToHost(); });
     peer.on("disconnected", () => setTimeout(() => peer && !peer.destroyed && peer.reconnect(), 2000));
     peer.on("error", (err) => {
       if (err.type === "peer-unavailable") {
@@ -128,6 +162,7 @@
 
     // Streamer nám "zavolá" s videem.
     peer.on("call", (call) => {
+      videoCall = call;
       call.answer();
       call.on("stream", (stream) => {
         video.srcObject = stream;

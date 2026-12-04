@@ -125,7 +125,7 @@
     peer = new Peer(S.hostPeerId(room), S.peerOptions(iceServers));
 
     peer.on("open", () => {
-      status("Připraveno. Pošli divákům odkaz a spusť stream.");
+      status("Připraveno (TURN serverů: " + S.turnCount(iceServers) + "). Pošli divákům odkaz a spusť stream.");
       goLive.disabled = false;
     });
 
@@ -149,6 +149,14 @@
     });
 
     peer.on("connection", (conn) => {
+      const who = S.clean(conn.metadata && conn.metadata.name, 24) || "Divák";
+      setTimeout(() => {
+        if (!conn.open) {
+          const st = conn.peerConnection ? conn.peerConnection.iceConnectionState : "?";
+          system(who + " se nemohl(a) připojit (stav sítě: " + st + ").");
+          try { conn.close(); } catch (_) {}
+        }
+      }, 20000);
       conn.on("open", () => {
         if (viewers.size >= C.MAX_VIEWERS) {
           conn.send({ t: "full" });
@@ -159,7 +167,10 @@
         viewers.set(conn.peer, { conn, call: null, name });
         conn.send({ t: "hello", live: !!stream, history });
         updateSeats();
-        system(name + " se připojil(a)");
+        setTimeout(async () => {
+          const route = await S.routeOf(conn.peerConnection);
+          system(name + " se připojil(a)" + (route ? " – spojení " + route : ""));
+        }, 1500);
         if (stream) callViewer(conn.peer);
       });
 

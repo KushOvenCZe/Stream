@@ -123,6 +123,8 @@ button, input, select { font: inherit; color: inherit; }
   gap: 6px;
 }
 
+.diag { margin-top: 10px; font-size: 0.78rem; opacity: 0.8; }
+
 .screen-empty strong { color: var(--text); font-size: 1.35rem; font-weight: 800; }
 
 .screen-tools {
