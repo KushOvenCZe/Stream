@@ -88,10 +88,10 @@ object MediaSocket {
         }
     }
 
-    /** Nový enkodér (start/otočení): [4][šířka 2 B][výška 2 B]. */
+    /** Nový enkodér (start/otočení): [4][šířka 2 B][výška 2 B][kodek: 1 = H.264, 2 = VP8]. */
     @Volatile private var lastConfig: ByteArray? = null
-    fun sendConfig(w: Int, h: Int) {
-        val msg = ByteBuffer.allocate(5).put(TYPE_CONFIG).putShort(w.toShort()).putShort(h.toShort()).array()
+    fun sendConfig(w: Int, h: Int, codec: Int) {
+        val msg = ByteBuffer.allocate(6).put(TYPE_CONFIG).putShort(w.toShort()).putShort(h.toShort()).put(codec.toByte()).array()
         lastConfig = msg
         val c = client ?: return
         try { if (c.isOpen) c.send(msg) } catch (_: Exception) {}
@@ -133,6 +133,7 @@ object MediaSocket {
             if (message == "k") FrameBus.keyFrameRequester?.invoke()
             if (message == "j") FrameBus.modeSwitcher?.invoke("jpeg")
             if (message == "h") FrameBus.modeSwitcher?.invoke("h264")
+            if (message == "v") FrameBus.modeSwitcher?.invoke("vp8")
         }
 
         override fun onMessage(conn: WebSocket, message: ByteBuffer) {}

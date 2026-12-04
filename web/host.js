@@ -467,7 +467,7 @@
       };
     }
 
-    let videoMode = "jpeg";
+    let videoMode = "jpeg", vp8Ok = false, vp8Software = false;
 
     // Zvuk z telefonu: 48 kHz, stereo, 16 bit.
     const wantAudio = $("phoneAudio").checked && native.canCaptureAudio && native.canCaptureAudio();
@@ -495,7 +495,7 @@
     fpsTimer = S.ticker(1000, () => {
       if (!stream) return;
       const snd = !audioTrack ? "zvuk z mobilu vypnutý" : audioChunks > 0 ? "zvuk z mobilu jede" : "zvuk z mobilu: ticho";
-      status("Vysíláš obrazovku mobilu – " + frames + " snímků/s (" + levelName() + "), " + snd + ".");
+      status("Vysíláš obrazovku mobilu – " + frames + " snímků/s (" + (videoMode === "jpeg" ? "JPEG" : levelName()) + "), " + snd + ".");
       frames = 0; audioChunks = 0;
     });
 
@@ -520,12 +520,12 @@
       while (queue.length && (queue[0].due <= now || queue.length > 120)) output(queue.shift().frame);
     };
     // ---- Samoopravný dekodér ----
-    // Úroveň 0 = hardwarový dekodér, 1 = softwarový, 2 = záložní JPEG z aplikace.
-    // Android stránce na pozadí hardwarový dekodér někdy sebere – pak se přepne níž
-    // a po návratu do aplikace zase zkusí hardware.
-    let level = 0, swSupported = null, lastChunkAt = 0, lastOutAt = 0, failures = [];
+    // Telefon posílá VP8 (nebo H.264, když VP8 neumí). VP8 se tu dekóduje softwarově,
+    // takže to funguje i na pozadí – Android stránce na pozadí bere jen hardwarový dekodér.
+    // Při potížích se jen obnoví dekodér od dalšího klíčového snímku (chvíli kostičky).
+    let codecKind = "h264", lastChunkAt = 0, lastOutAt = 0, failures = [];
     let configChanged = true;
-    const levelName = () => (level === 0 ? "HW" : level === 1 ? "SW dekodér" : "JPEG záloha");
+    const levelName = () => (codecKind === "vp8" ? "VP8" : "H.264");
 
     function resetDecoder() {
       if (decoder && decoder.state !== "closed") { try { decoder.close(); } catch (_) {} }
@@ -540,66 +540,49 @@
         error: (e) => { console.warn("decoder", e); if (decoder === d) failure(); }
       });
       const cfg = { codec, optimizeForLatency: true };
-      if (level === 1) cfg.hardwareAcceleration = "prefer-software";
+      if (codec === "vp8" && vp8Software) cfg.hardwareAcceleration = "prefer-software";
       d.configure(cfg);
       d.__codec = codec;
       decoder = d;
       lastOutAt = performance.now();
     }
 
-    async function failure() {
+    function failure() {
       const now = performance.now();
       failures = failures.filter((t) => now - t < 10000);
       failures.push(now);
       resetDecoder();
-      if (failures.length < 2 || level >= 2) return;
-      failures = [];
-      if (level === 0) {
-        if (swSupported === null) {
-          try {
-            const s1 = await VideoDecoder.isConfigSupported({ codec: "avc1.42e01f", hardwareAcceleration: "prefer-software" });
-            swSupported = !!s1.supported;
-          } catch (_) { swSupported = false; }
-        }
-        level = swSupported ? 1 : 2;
-      } else {
-        level = 2;
+      // H.264 opakovaně selhává (typicky na pozadí) → požádej telefon o VP8.
+      if (codecKind === "h264" && vp8Ok && failures.length >= 2 && ws.readyState === 1) {
+        failures = [];
+        ws.send("v");
       }
-      if (level === 2 && ws.readyState === 1) ws.send("j"); // aplikace přepne na JPEG
-      videoMode = level === 2 ? "jpeg" : "h264";
     }
 
     // Hlídač: data chodí, ale dekodér nic nevydává → oprava.
     const decoderWatch = S.ticker(500, () => {
-      if (!stream || level >= 2) return;
+      if (!stream) return;
       const now = performance.now();
       if (now - lastChunkAt < 1000 && decoder && now - lastOutAt > 1500) failure();
     });
-
-    // Zpátky do aplikace → zkus znovu hardware.
-    const onVisible = () => {
-      if (document.visibilityState !== "visible" || level === 0 || !stream) return;
-      level = 0; failures = []; videoMode = "h264";
-      if (ws.readyState === 1) ws.send("h");
-      resetDecoder();
-    };
-    document.addEventListener("visibilitychange", onVisible);
+    const onVisible = () => {};
 
     function handleConfig(buf) {
-      // Nový enkodér (start nebo otočení telefonu) → nový dekodér od klíčového snímku.
+      // Nový enkodér (start, otočení, změna kodeku) → nový dekodér od klíčového snímku.
+      const view = new DataView(buf);
+      if (buf.byteLength >= 6) codecKind = view.getUint8(5) === 2 ? "vp8" : "h264";
       configChanged = true;
       resetDecoder();
     }
 
     function handleH264(buf) {
-      if (level >= 2) return;
       lastChunkAt = performance.now();
       const view = new DataView(buf);
       const key = view.getUint8(1) === 1;
       const ts = Number(view.getBigInt64(2));
       const data = new Uint8Array(buf, 10);
       if (key) {
-        const codec = S.avcCodecString(data);
+        const codec = codecKind === "vp8" ? "vp8" : S.avcCodecString(data);
         if (configChanged || !decoder || decoder.state === "closed" || decoder.__codec !== codec) {
           newDecoder(codec);
           configChanged = false;
@@ -648,9 +631,14 @@
     let mode = "jpeg";
     if (typeof VideoDecoder === "function" && typeof EncodedVideoChunk === "function") {
       try {
-        const sup = await VideoDecoder.isConfigSupported({ codec: "avc1.42e01f" });
-        if (sup.supported) mode = "h264";
+        const sw = await VideoDecoder.isConfigSupported({ codec: "vp8", hardwareAcceleration: "prefer-software" });
+        vp8Software = !!sw.supported;
+        vp8Ok = vp8Software || !!(await VideoDecoder.isConfigSupported({ codec: "vp8" })).supported;
       } catch (_) {}
+      try {
+        const sup = await VideoDecoder.isConfigSupported({ codec: "avc1.42e01f" });
+        if (vp8Ok) mode = "vp8"; else if (sup.supported) mode = "h264";
+      } catch (_) { if (vp8Ok) mode = "vp8"; }
     }
     videoMode = mode;
     native.start(C.APP_FPS, !!audioTrack, mode);

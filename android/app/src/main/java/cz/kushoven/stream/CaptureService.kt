@@ -213,7 +213,7 @@ class CaptureService : Service() {
         return tw to th
     }
 
-    private fun useH264() = FrameBus.mode == "h264"
+    private fun useH264() = FrameBus.mode == "h264" || FrameBus.mode == "vp8"
 
     private fun setupDisplay() {
         val (w, h) = screenSize()
@@ -265,8 +265,42 @@ class CaptureService : Service() {
     private var encoderSurface: Surface? = null
     @Volatile private var codecConfig: ByteArray? = null
 
+    private var encoderMime = MediaFormat.MIMETYPE_VIDEO_AVC
+
+    // Hardwarový enkodér pro daný formát (softwarové Google enkodéry jsou na 60 fps pomalé).
+    private fun hardwareEncoderName(mime: String): String? {
+        val list = android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS)
+        for (info in list.codecInfos) {
+            if (!info.isEncoder) continue
+            if (info.supportedTypes.none { it.equals(mime, ignoreCase = true) }) continue
+            val name = info.name.lowercase()
+            val hw = if (Build.VERSION.SDK_INT >= 29) info.isHardwareAccelerated
+                     else !(name.startsWith("omx.google") || name.startsWith("c2.android"))
+            if (hw) return info.name
+        }
+        return null
+    }
+
+    // VP8 je preferovaný: stránka ve WebView ho umí dekódovat softwarově, takže
+    // funguje i na pozadí (hardwarový dekodér H.264 Android na pozadí odebírá).
     private fun startEncoder(w: Int, h: Int): Surface {
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
+        if (FrameBus.mode == "vp8") {
+            val vp8 = hardwareEncoderName(MediaFormat.MIMETYPE_VIDEO_VP8)
+            if (vp8 != null) {
+                try {
+                    return startEncoderMime(w, h, MediaFormat.MIMETYPE_VIDEO_VP8, vp8)
+                } catch (e: Exception) {
+                    Log.w(TAG, "VP8 encoder failed, using H.264", e)
+                }
+            }
+            FrameBus.mode = "h264"
+        }
+        return startEncoderMime(w, h, MediaFormat.MIMETYPE_VIDEO_AVC, null)
+    }
+
+    private fun startEncoderMime(w: Int, h: Int, mime: String, codecName: String?): Surface {
+        val isAvc = mime == MediaFormat.MIMETYPE_VIDEO_AVC
+        val format = MediaFormat.createVideoFormat(mime, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, 8_000_000) // jen uvnitř telefonu, kvalita navrch
             setInteger(MediaFormat.KEY_FRAME_RATE, FrameBus.fps)
@@ -275,10 +309,10 @@ class CaptureService : Service() {
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
             // Displej může mít 120 Hz – do enkodéru pouštěj max. nastavené FPS.
             if (Build.VERSION.SDK_INT >= 29) setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, FrameBus.fps.toFloat())
-            setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
+            if (isAvc) setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
             if (Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
         }
-        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        val codec = if (codecName != null) MediaCodec.createByCodecName(codecName) else MediaCodec.createEncoderByType(mime)
         val callback = object : MediaCodec.Callback() {
             override fun onInputBufferAvailable(c: MediaCodec, index: Int) {}
             override fun onOutputFormatChanged(c: MediaCodec, format: MediaFormat) {}
@@ -318,7 +352,7 @@ class CaptureService : Service() {
             Log.w(TAG, "configure failed, retrying with basic format", e)
             codec.reset()
             codec.setCallback(callback, handler)
-            val basic = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
+            val basic = MediaFormat.createVideoFormat(mime, w, h).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, 8_000_000)
                 setInteger(MediaFormat.KEY_FRAME_RATE, FrameBus.fps)
@@ -336,8 +370,9 @@ class CaptureService : Service() {
         codec.start()
         encoder = codec
         encoderSurface = surface
+        encoderMime = mime
         codecConfig = null
-        MediaSocket.sendConfig(w, h)
+        MediaSocket.sendConfig(w, h, if (isAvc) 1 else 2)
         return surface
     }
 
@@ -356,12 +391,17 @@ class CaptureService : Service() {
                     nextTick = 0L
                     handler.removeCallbacks(ticker)
                     handler.post(ticker)
-                } else if (mode == "h264" && encoder == null) {
+                } else if (mode == "h264" || mode == "vp8") {
+                    val wantMime = if (mode == "vp8") MediaFormat.MIMETYPE_VIDEO_VP8 else MediaFormat.MIMETYPE_VIDEO_AVC
+                    if (encoder != null && encoderMime == wantMime) return@post
+                    val oldEnc = encoder
+                    val oldSurface = encoderSurface
+                    FrameBus.mode = mode
                     val surface = startEncoder(width, height)
                     d.surface = surface
+                    releaseEncoder(oldEnc, oldSurface)
                     reader?.close(); reader = null
                     lastJpeg = null
-                    FrameBus.mode = "h264"
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "mode switch failed", e)
